@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 
 from agent_advanced import AdvancedAgent
@@ -14,12 +15,14 @@ def norm(text: str) -> str:
 
 
 def make_config(tmp_path: Path):
-    """TODO CP5: build an isolated config for tests."""
+    """Config cô lập cho test: state nằm trong tmp_path, ngưỡng compact nhỏ để nén sớm."""
 
-    # Hint:
-    # - point `state_dir` into tmp_path
-    # - reduce compact threshold so compaction happens quickly in tests
-    raise NotImplementedError
+    return replace(
+        load_config(tmp_path),
+        state_dir=tmp_path / "state",
+        compact_threshold_tokens=80,
+        compact_keep_messages=2,
+    )
 
 
 def test_user_markdown_read_write_edit(tmp_path: Path) -> None:
@@ -79,12 +82,46 @@ def test_compact_trigger(tmp_path: Path) -> None:
 
 
 def test_cross_session_recall(tmp_path: Path) -> None:
-    """TODO CP5: verify advanced remembers across sessions and baseline does not."""
+    """Advanced nhớ qua instance mới + thread mới, cập nhật correction; Baseline thì quên."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    intro = "Tôi tên là Bảo Khánh. Tôi sống ở Cần Thơ và làm data engineer."
+
+    baseline = BaselineAgent(config, force_offline=True)
+    baseline.reply("khanh", "t1", intro)
+    assert "bảo khánh" in norm(baseline.reply("khanh", "t1", "Tôi tên gì?")["response"])
+    fresh = norm(baseline.reply("khanh", "t2", "Tôi tên gì và sống ở đâu?")["response"])
+    assert "bảo khánh" not in fresh and "cần thơ" not in fresh
+    assert not list(config.state_dir.rglob("User.md"))
+
+    AdvancedAgent(config, force_offline=True).reply("khanh", "t1", intro)
+    restarted = AdvancedAgent(config, force_offline=True)  # instance mới: không còn gì trên RAM
+    answer = norm(restarted.reply("khanh", "t2", "Tôi tên gì, sống ở đâu và làm nghề gì?")["response"])
+    assert "bảo khánh" in answer and "cần thơ" in answer and "data engineer" in answer
+
+    restarted.reply("khanh", "t3", "Tôi không còn sống ở Cần Thơ, giờ chuyển ra Hải Phòng.")
+    answer = norm(restarted.reply("khanh", "t4", "Hiện tôi sống ở đâu?")["response"])
+    assert "hải phòng" in answer and "cần thơ" not in answer
+
+    # User khác dùng chung tên thread "t1": không lẫn hồ sơ, không lẫn lịch sử compact.
+    restarted.reply("minh", "t1", "Mình tên là Minh Khoa.")
+    assert "bảo khánh" not in norm(restarted.reply("minh", "t9", "Mình tên gì?")["response"])
+    assert "minh khoa" not in norm(restarted.reply("khanh", "t9", "Tôi tên gì?")["response"])
 
 
 def test_compact_reduces_prompt_load_on_long_thread(tmp_path: Path) -> None:
-    """TODO CP5: compare prompt load of baseline vs advanced on a long thread."""
+    """Thread dài: Advanced nén nên prompt load nhỏ hơn hẳn Baseline, token hội thoại như nhau."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    baseline = BaselineAgent(config, force_offline=True)
+    advanced = AdvancedAgent(config, force_offline=True)
+    for index in range(30):
+        text = "Ghi chép dài về kiến trúc hệ thống và vận hành dịch vụ. " * 10 + str(index)
+        baseline.reply("reader", "long", text)
+        advanced.reply("reader", "long", text)
+
+    assert advanced.compaction_count("long") > 0
+    assert baseline.compaction_count("long") == 0
+    assert 0 < advanced.prompt_token_usage("long") < 0.5 * baseline.prompt_token_usage("long")
+    # Cùng input, cùng câu xác nhận → token hội thoại bằng nhau; chỉ context mang theo khác nhau.
+    assert advanced.token_usage("long") == baseline.token_usage("long")
