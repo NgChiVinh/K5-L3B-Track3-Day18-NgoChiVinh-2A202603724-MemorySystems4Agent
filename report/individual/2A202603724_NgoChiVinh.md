@@ -4,7 +4,7 @@
 
 - Họ và tên: Ngô Chí Vĩnh
 - MSSV: 2A202603724
-- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `1d04356` (log trong `lab/results/` được sinh từ commit này).
+- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `c364f35` (log trong `lab/results/` được sinh từ commit này).
 - Môi trường: Windows 11, Python 3.12.10, venv `.venv`, chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, mạng hay GPU.
 
 Lệnh tái hiện (Git Bash, từ root repo):
@@ -71,7 +71,7 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 - **Prompt tokens processed**: tổng context thực sự dùng ở từng lượt (Baseline: toàn bộ lịch sử thread; Advanced: profile + summary + recent).
 - **Compactions / memory growth**: cộng trên mọi thread của suite (training và recall); growth = tổng (kích thước `User.md` sau − trước) của mọi user trong suite.
 - **Giao thức**: mỗi conversation dùng một training thread; ngay sau đó mỗi câu recall dùng một thread mới riêng; agent chỉ nhận `question`, `expected_contains` chỉ đi vào hàm chấm. Mỗi suite tạo agent mới với `TemporaryDirectory` riêng (`dataclasses.replace(config, state_dir=...)`), nên chạy lại luôn bắt đầu sạch và không đụng `state/` thật.
-- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `1d04356`, `diff` hai output → giống hệt nhau từng byte.
+- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `c364f35`, `diff` hai output → giống hệt nhau từng byte.
 
 ## Phân tích và test CP5
 
@@ -84,20 +84,70 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 
 - **Giới hạn của mô phỏng offline**: mọi con số token là ước lượng `ceil(chars/4)`, không phải tokenizer thật hay hóa đơn API; với tiếng Việt có dấu, tokenizer thật thường cho số khác. Response offline là template deterministic, không phải câu trả lời của LLM, nên “quality” chỉ đo độ phủ chuỗi và độ gọn. Kết quả chứng minh cơ chế memory (nhớ qua phiên, correction, nén ngữ cảnh) hoạt động trên cùng một giao thức, không chứng minh chất lượng hay chi phí của một model thật.
 
-**Test cá nhân** (`lab/results/pytest-student.txt`: 84 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 131 passed):
+**Test cá nhân** (`lab/results/pytest-student.txt`: 91 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 138 passed):
 
 1. `test_user_markdown_read_write_edit`: tạo/đọc/sửa đúng một lần, edit chuỗi không có → `False`, `file_size` đúng byte, hai user không lẫn, correction qua `upsert_facts` xóa giá trị cũ khỏi file, đọc lại từ instance mới.
 2. `test_compact_trigger`: ≥ 2 lần nén, giữ đúng 2 message cuối (role + content), summary vẫn chứa tên từ message đầu tiên, summary ngắn hơn phần bị thay, thread khác không bị ảnh hưởng.
 3. `test_cross_session_recall` (**ngoài dataset**: “Bảo Khánh”, Cần Thơ → Hải Phòng, data engineer): Baseline nhớ trong thread và quên ở thread mới; Advanced instance mới nhớ cả ba fact; sau correction không còn “Cần Thơ”; user thứ hai dùng trùng thread `t1` không lẫn hồ sơ.
 4. `test_compact_reduces_prompt_load_on_long_thread`: 30 message dài → Advanced có compaction, prompt < 50% Baseline, token hội thoại bằng nhau.
 
-File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn.
+File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn. File `test_bonus.py` chứa 7 test cho bonus B1/B2.
 
 **Một lỗi đã tìm được và cách sửa**: khi chạy thử extractor trên dataset, câu “Mình thích markdown vì dễ mở và dễ giải thích cho sinh viên.” bị lưu thành style trả lời “cho sinh viên”, vì regex thấy “thích” và “giải thích” trong cùng câu. Cách sửa: động từ mong muốn phải đứng cách cụm “trả lời/giải thích” tối đa 3 từ. Test `test_style_needs_wish_close_to_answer_cue` (câu khác dataset: “Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.”) fail trước khi sửa và pass sau khi sửa. Ngoài ra, một lượt review toàn bộ code phát hiện extractor bám câu chữ dataset: “Mình có nuôi chó không nhỉ” ghi đè thú cưng thành “chó không nhỉ”, “Sếp mình ở Tokyo” ghi đè nơi ở. Các lỗi này được sửa ở commit `1d04356`, mỗi lỗi có test tái hiện trong `test_memory_helpers.py` (nhóm `test_review_*`).
 
 ## Bonus và tự đánh giá
 
-Không thực hiện bonus (B1 confidence threshold, B2 memory decay, B3 live mode).
+Thực hiện **B1** (confidence threshold) và **B2** (memory decay có kiểm soát). Không làm B3 (live mode). Cả hai chạy offline, xác định, có test ở `lab/tests/student/test_bonus.py` (7 test). Đối chứng trước/sau được sinh bằng `python lab/src/benchmark.py --bonus` và lưu ở `lab/results/bonus.txt` (chạy hai lần, output giống hệt nhau). Log không chứa secret vì không dùng API key.
+
+Benchmark bắt buộc **không đổi**: với ngưỡng mặc định 0.7, không fact nào của hai dataset bị loại, và decay mặc định tắt. `lab/results/benchmark.txt` giống từng số với lần chạy trước khi làm bonus.
+
+### B1 — Confidence threshold
+
+- **Cách làm** (`extract_profile_scored`, `confident_changes` trong `memory_store.py`): mỗi fact có độ tin cậy 0–1.
+  - Điểm gốc theo field (`BASE_CONFIDENCE`: tên 0.9; nơi ở, nghề, đồ uống… 0.85; style 0.8; sở thích 0.75). “làm việc ở X” chỉ được 0.75 vì chưa chắc là nơi ở.
+  - Câu rào đón (“hình như”, “chắc là”, “có lẽ”, “không chắc”, “mình nghĩ là”…) nhân `HEDGE_FACTOR = 0.5`.
+  - Câu nhấn mạnh hoặc đính chính (“đính chính”, “thực ra”, “chắc chắn”, “nhớ là”) được nâng lên 0.95.
+  - Chỉ fact có điểm ≥ `LabConfig.confidence_threshold` (mặc định 0.7, field có sẵn trong config) mới được ghi vào `User.md`. Baseline dùng cùng ngưỡng khi gom fact trong thread để so sánh công bằng.
+- **Đối chứng** (kịch bản ngoài dataset: “Mình sống ở Huế…” rồi “Hình như tháng sau mình sống ở Vinh…”, “Chắc là mình làm data analyst.”, “Có lẽ đồ uống yêu thích là cà phê muối.”, sau đó đính chính chắc chắn sang Hải Phòng):
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Advanced, threshold 0.0 (trước) | 149 | 660 | 0.333 | 3.00 | 204 | 0 |
+| Advanced, threshold 0.7 (sau) | 148 | 657 | 1.000 | 5.00 | 200 | 0 |
+
+  Không có ngưỡng, các câu rào đón ghi đè fact chắc chắn (hồ sơ cuối: data analyst, cà phê muối). Có ngưỡng, hồ sơ giữ data engineer và trà đào, còn câu đính chính chắc chắn (Hải Phòng) vẫn được ghi ở cả hai trường hợp.
+- **Rủi ro**: danh sách từ rào đón là heuristic. Người dùng nói chắc nhưng dùng “chắc là” theo thói quen sẽ bị bỏ fact. Ngưỡng quá cao thì correction thật cũng không được ghi.
+
+### B2 — Memory decay có kiểm soát
+
+- **Cách làm** (`apply_decay`, `touch_fact`, `mentioned_fields` trong `memory_store.py`; `AdvancedAgent._decay_before_write`):
+  - Đồng hồ là **số lượt của user** (đồng hồ logic, xác định, không dùng giờ thật).
+  - Metadata `last_seen`/`hits` của từng fact lưu ở `User.meta.json` cạnh `User.md`, không đưa vào prompt, nên vẫn còn sau khi tạo instance mới.
+  - Fact được làm mới khi người dùng nhắc lại giá trị hoặc khi agent dùng nó để trả lời.
+  - Fact hết hạn khi `turn − last_seen > decay_after_turns × min(hits, 3)` và bị xóa khỏi `User.md` bằng `edit_text`. Fact được nói hoặc hỏi nhiều sống lâu hơn. Tên không bao giờ bị quên.
+  - Decay mặc định tắt (`agent.decay_after_turns = None`), bật bằng cách gán một số lượt.
+- **Test thời gian xác định**:
+  - `test_b2_apply_decay_respects_hits_and_protected_name` kiểm tra đúng lượt hết hạn.
+  - `test_b2_decay_forgets_unused_fact_but_keeps_refreshed_and_name`: fact không dùng bị quên, fact được nhắc lại còn giữ, có đối chứng khi tắt decay.
+  - `test_b2_decay_state_survives_restart_and_recall_refreshes`: trạng thái còn sau restart, hỏi lại giúp kéo dài hạn.
+- **Đối chứng trên kịch bản ngoài dataset** (47 lượt; thú cưng chỉ nói một lần, trà đào được nhắc lại mỗi 10 lượt):
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Advanced, decay off (trước) | 748 | 14331 | 1.000 | 5.00 | 130 | 1 |
+| Advanced, decay 15 turns (sau) | 755 | 14067 | 0.667 | 3.67 | 92 | 1 |
+
+- **Tác động lên Standard dataset**, cho thấy nguy cơ quên fact còn đúng:
+
+| Agent | Prompt tokens processed | Cross-session recall | Memory growth (bytes) | Fact bị quên |
+|---|---:|---:|---:|---|
+| decay off | 23278 | 1.000 | 612 | — |
+| decay 30 turns | 22943 | 1.000 | 612 | backend engineer (đã cũ) |
+| decay 10 turns | 20808 | 0.821 | 460 | nơi ở, nghề, đồ uống, món ăn, thú cưng |
+
+- **Giải thích**: decay giảm kích thước hồ sơ và prompt (fact không còn được dùng thì không bị mang vào mọi lượt), và có thể tự dọn fact đã lỗi thời. Nhưng nó **không phân biệt được** fact cũ với fact vẫn đúng mà người dùng ít nhắc lại. Thú cưng hay món ăn yêu thích vẫn đúng nhưng bị quên nên recall giảm. Với ngưỡng 30 lượt, Standard giữ recall 1.0; với 10 lượt recall giảm còn 0.821. Vì vậy decay để mặc định tắt và chỉ nên bật với ngưỡng lớn, hoặc chỉ áp cho field dễ thay đổi.
+
+### Tự đánh giá
 
 | Mã | Tiêu chí | Tự chấm | Ghi chú |
 |---|---|---:|---|
@@ -111,9 +161,13 @@ Không thực hiện bonus (B1 confidence threshold, B2 memory decay, B3 live mo
 | C8 | Giao thức benchmark | 10/10 | hai lần chạy giống nhau |
 | C9 | Test cá nhân | 5/5 | |
 | C10 | Báo cáo + bằng chứng | 9/10 | |
-| | **Bắt buộc** | **98/100** | **Bonus: 0/10** |
+| | **Bắt buộc** | **98/100** | |
+| B1 | Confidence threshold | 3/3 | có đối chứng trước/sau, test ca tin cậy thấp/cao |
+| B2 | Memory decay | 3/3 | test thời gian xác định, đối chứng, nêu rủi ro |
+| B3 | Live mode | 0/4 | không thực hiện |
+| | **Bonus** | **6/10** | |
 
-Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất chi phiết không phải fact.
+Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất các chi tiết không phải fact; danh sách từ rào đón của B1 và ngưỡng decay của B2 là heuristic chọn tay.
 
 ## AI, tài liệu tham khảo và khó khăn
 
@@ -125,5 +179,5 @@ Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao ph�
   2. *Field đơn trị ghi đè, style/sở thích thì gộp có giới hạn.* Nơi ở, nghề, tên tại một thời điểm chỉ có một giá trị đúng. Còn style trả lời và sở thích người dùng thường nói thêm dần (“ngắn gọn”, rồi “có bullet”), nên gộp lại nhưng chỉ giữ 3/8 mục mới nhất để file không phình mãi. Khi người dùng nói rõ là đổi ý (“giờ mình muốn…”), style cũ bị thay hẳn.
   3. *Khó nhất là phân biệt fact thật với nhiễu.* Câu hỏi (“Mình có sống ở Đà Nẵng không?”), nơi đi họp, câu đùa về product manager, chuyện của người khác (“sếp mình ở Tokyo”), quá khứ/dự định đều chứa địa danh hoặc nghề nhưng không phải fact hiện tại. Cách xử lý là tách câu thành mệnh đề rồi lọc theo dấu hiệu (tiểu từ nghi vấn, “không còn”, “chứ không”, “họp”, “trước đây”, “sếp mình”…). Bản đầu bám câu chữ dataset quá nhiều; review với câu ngoài dataset mới lộ ra lỗi, nên tôi bổ sung test cho từng cách nói đó.
   4. *Advanced tốn prompt hơn ở Standard nhưng rẻ hơn ở Stress.* Hội thoại ngắn thì lịch sử Baseline còn nhỏ, trong khi Advanced luôn mang `User.md` vào mọi lượt nên tốn hơn (23278 so với 10214). Hội thoại dài thì lịch sử Baseline bị cộng lại ở mỗi lượt, còn Advanced nén phần cũ thành summary nên chỉ còn khoảng 45% (9623 so với 21569). Persistent memory có chi phí cố định, compact memory mới là thứ giảm chi phí khi hội thoại dài.
-  5. *Heuristic so với dùng LLM để trích fact.* Heuristic chạy offline, nhanh, kết quả lặp lại và kiểm thử được, đúng yêu cầu core của lab. Nhưng nó chỉ hiểu các cách nói đã có quy tắc. LLM sẽ linh hoạt hơn nhưng tốn chi phí, không xác định và cần thêm ngưỡng confidence để tránh ghi nhầm (hướng bonus B1).
+  5. *Heuristic so với dùng LLM để trích fact.* Heuristic chạy offline, nhanh, kết quả lặp lại và kiểm thử được, đúng yêu cầu core của lab. Nhưng nó chỉ hiểu các cách nói đã có quy tắc. LLM sẽ linh hoạt hơn nhưng tốn chi phí, không xác định và cần thêm ngưỡng confidence để tránh ghi nhầm (tôi đã làm một phiên bản heuristic ở bonus B1).
   6. *Khó khăn kỹ thuật trên Windows.* Ghi file bằng chế độ text làm `\n` thành `\r\n` khiến `file_size` sai, nên hồ sơ được ghi bằng byte UTF-8. `Tee-Object` của PowerShell 5.1 ghi log dạng UTF-16, nên log được lưu bằng `tee` trong Git Bash.

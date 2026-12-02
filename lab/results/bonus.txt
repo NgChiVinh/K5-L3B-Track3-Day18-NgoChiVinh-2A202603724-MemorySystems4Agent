@@ -1,0 +1,31 @@
+## Bonus B1: confidence threshold (kịch bản ngoài dataset)
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Advanced, threshold 0.0 (truoc) | 149 | 660 | 0.333 | 3.00 | 204 | 0 |
+| Advanced, threshold 0.7 (sau) | 148 | 657 | 1.000 | 5.00 | 200 | 0 |
+
+- Advanced, threshold 0.0 (truoc): profile = {'name': 'Hòa', 'profession': 'data analyst', 'location': 'Hải Phòng', 'favorite_drink': 'cà phê muối'}
+- Advanced, threshold 0.7 (sau): profile = {'name': 'Hòa', 'profession': 'data engineer', 'location': 'Hải Phòng', 'favorite_drink': 'trà đào'}
+
+## Bonus B2: memory decay (kịch bản ngoài dataset, 47 lượt + 3 câu recall)
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Advanced, decay off (truoc) | 748 | 14331 | 1.000 | 5.00 | 130 | 1 |
+| Advanced, decay 15 turns (sau) | 755 | 14067 | 0.667 | 3.67 | 92 | 1 |
+
+- Advanced, decay off (truoc): forgotten = []; profile = {'name': 'Hòa', 'pet': 'mèo tên Mướp', 'favorite_drink': 'trà đào'}
+- Advanced, decay 15 turns (sau): forgotten = [('bonus_b2', 'pet', 'mèo tên Mướp')]; profile = {'name': 'Hòa', 'favorite_drink': 'trà đào'}
+
+## Bonus B2 tren Standard dataset (rui ro quen fact con dung)
+
+- Advanced, decay off: forgotten = []
+- Advanced, decay 30 turns: forgotten = [('profession', 'backend engineer')]
+- Advanced, decay 10 turns: forgotten = [('location', 'Đà Nẵng'), ('profession', 'backend engineer'), ('favorite_drink', 'cà phê sữa đá'), ('location', 'Huế'), ('favorite_food', 'mì Quảng'), ('pet', 'corgi tên Bơ')]
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Advanced, decay off | 2367 | 23278 | 1.000 | 5.00 | 612 | 0 |
+| Advanced, decay 30 turns | 2367 | 22943 | 1.000 | 5.00 | 612 | 0 |
+| Advanced, decay 10 turns | 2366 | 20808 | 0.821 | 4.42 | 460 | 0 |
