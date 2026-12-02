@@ -1,0 +1,15 @@
+Offline benchmark | compact_threshold_tokens=600 compact_keep_messages=4 | estimator: ceil(chars/4)
+
+## Standard: 10 conversations / 101 turns / 14 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 2247 | 10214 | 0.000 | 1.00 | 0 | 0 |
+| Advanced | 2367 | 23278 | 1.000 | 5.00 | 612 | 0 |
+
+## Long-Context Stress: 1 conversations / 16 turns / 3 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 2635 | 21569 | 0.000 | 1.00 | 0 | 0 |
+| Advanced | 2777 | 9623 | 1.000 | 4.33 | 572 | 12 |

@@ -2,33 +2,120 @@
 
 ## Thông tin và cách tái hiện
 
-- Họ và tên: [điền họ tên]
-- MSSV: [điền MSSV]
-- Link repo và commit code đã chạy: [điền link/commit]
-- Python, hệ điều hành, lệnh cài đặt và chạy: [điền môi trường thực tế]
+- Họ và tên: Ngo Chi Vinh <!-- TODO(Vinh): sửa lại họ tên có dấu cho đúng -->
+- MSSV: 2A202603724
+- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `820fe81` (log trong `lab/results/` được sinh từ commit này).
+- Môi trường: Windows 11, Python 3.12.10, venv `.venv`, chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, mạng hay GPU.
 
-Đổi tên file thành `MSSV_HoTen.md`. Các ô dưới đây là chỗ học viên điền; chưa có số liệu chạy bài trong template.
+Lệnh tái hiện (Git Bash, từ root repo):
+
+```bash
+python -m venv .venv && source .venv/Scripts/activate
+python -m pip install -r lab/config/requirements.txt
+set -o pipefail && export PYTHONIOENCODING=utf-8
+python lab/tools/check_frozen.py
+python lab/tools/test_lab.py lab/tests/autograder -q 2>&1 | tee lab/results/pytest-core.txt
+python lab/tools/test_lab.py lab/tests/student -q 2>&1 | tee lab/results/pytest-student.txt
+python lab/src/benchmark.py 2>&1 | tee lab/results/benchmark.txt
+```
+
+Log được lưu bằng `tee` của Git Bash thay vì `Tee-Object` vì PowerShell 5.1 ghi file UTF-16.
 
 ## Thiết kế CP1–CP3
 
-[Mô tả cách tách short-term, User.md và compact; estimator; định dạng hồ sơ; xử lý correction/nhiễu; tách user/thread; bảo vệ đường dẫn. Dẫn tới hàm do bạn triển khai.]
+**Ba lớp memory, tách rõ trách nhiệm** (toàn bộ helper dùng chung nằm ở `lab/src/memory_store.py`):
+
+| Lớp | Nơi lưu | Vòng đời | Hàm chính |
+|---|---|---|---|
+| Short-term (recent messages) | RAM, theo thread | trong một instance | `CompactMemoryManager.append/context` |
+| Persistent profile | `state/profiles/<user>/User.md` | qua instance mới, thread mới | `UserProfileStore.facts/upsert_facts` |
+| Compact summary | RAM, theo thread | trong một instance | `CompactMemoryManager` + `summarize_messages` |
+
+- **Estimator** `estimate_tokens`: `ceil(len(text.strip()) / 4)`, chuỗi rỗng = 0. Dùng chung cho cả hai agent và benchmark nên mọi cột token cùng một thước đo. Đây là xấp xỉ, không phải tokenizer thật.
+- **Định dạng `User.md`**: header `# User Profile`, mỗi fact một dòng `- <Nhãn> (<field>): <giá trị>`, ví dụ `- Nơi ở hiện tại (location): Huế`. Đọc được bằng mắt, parse được bằng regex (`facts()`), và `upsert_facts` chỉ thay đúng dòng của field nên mọi text khác trong file được giữ nguyên.
+- **Correction**: field đơn trị (tên, nơi ở, nghề, đồ uống, món ăn, thú cưng) luôn bị ghi đè bởi giá trị mới → file không còn giá trị cũ, nên câu trả lời không thể nhắc lại fact hết hiệu lực. Field đa trị (`response_style` giữ 3, `interests` giữ 8 mục mới nhất) được gộp; nếu câu có “giờ / đổi ý / không còn / từ nay” thì style cũ bị thay hẳn.
+- **Trích fact** `extract_profile_changes` (heuristic, deterministic): tách câu → bỏ câu hỏi (dấu `?`, tiểu từ nghi vấn cuối câu như “không/nhỉ/vậy”, yêu cầu “nhắc lại/tóm tắt/cho mình biết”), câu giả định (“Nếu…”), câu kể việc sẽ hỏi → viết lại “không phải A mà là B” thành “là B” → tách mệnh đề theo `, ; :` và “nhưng”. Trong mỗi mệnh đề:
+  - bỏ nếu nói về người khác (“sếp mình”, “vợ tôi”), về quá khứ/dự định (“trước đây”, “từng”, “định chuyển”, “giả sử”);
+  - nơi ở: địa danh đứng sau cue “ở/tại/sang/chuyển ra…”, bỏ địa danh đứng sau “không còn/chứ không/không phải”, bỏ mệnh đề có nhiễu (“họp”, “công tác”, “hội nghị”, “đùa”, “ví dụ”); “sống ở” được ưu tiên hơn “làm việc ở”; địa danh ngoài danh sách `vi_text` lấy theo từ viết hoa sau “sống ở / mình ở / nhà mình ở”;
+  - nghề: chức danh sau “làm/là/sang”, cùng quy tắc phủ định; mệnh đề có “đùa” bị bỏ;
+  - giá trị được cắt ở “và/nhưng/chứ/mà/vì…” và tiểu từ cuối (“nhé/ạ”); giá trị là từ hỏi bị loại.
+- **Tách user/thread**: Baseline lưu lịch sử theo `thread_id`. Advanced khóa compact memory theo `(user_id, thread_id)` nên hai user dùng trùng tên thread không lẫn lịch sử; counter công khai vẫn theo `thread_id` như interface.
+- **Bảo vệ đường dẫn** `UserProfileStore.path_for`: ID chỉ gồm `[a-z0-9_-]` dùng nguyên; ID khác (hoa/thường, dấu, `../`, `C:/`, tên reserved Windows như `CON`) thành `slug-<12 ký tự sha256>`, sau đó kiểm tra đường dẫn đã `resolve()` nằm trong `root_dir`. ID rỗng → `ValueError`. Ghi file bằng byte UTF-8 để Windows không đổi `\n` → `\r\n` (nếu không `file_size` sai).
+- **Thứ tự một lượt của Advanced** (`AdvancedAgent._reply_offline`): trích fact → ghi `User.md` → append user → đo prompt → sinh response → append assistant → cộng counter. Prompt = token(`User.md`) + token(summary) + token(recent messages); message hiện tại đã nằm trong recent nên được tính đúng một lần.
+- **Compact** (`CompactMemoryManager.append`): khi token(summary) + token(messages) > ngưỡng và còn message cũ hơn `keep_messages`, phần cũ được nén: fact của các message user cũ gộp vào `facts` của thread, thêm ghi chú 12 từ đầu mỗi message (giữ 6 ghi chú), summary được render lại từ fact + ghi chú **cũ và mới**, nên fact từ lần nén trước không mất. Ngưỡng là điều kiện kích hoạt, không phải trần.
+- **Response offline**: hai agent dùng chung `format_recall_answer` và `requested_fields`, chỉ khác nguồn fact: Baseline lấy từ lịch sử thread hiện tại, Advanced đọc `User.md`. Câu khẳng định nhận “Đã ghi nhận.” Nhờ vậy chênh lệch trên benchmark chỉ đến từ lớp memory.
 
 ## Hai bảng benchmark CP4
 
-[Dán bảng Standard và bảng Stress từ log chạy thật, mỗi bảng có Baseline/Advanced và đủ sáu chỉ số. Dẫn tới `lab/results/benchmark.txt`.]
+Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `compact_keep_messages=4`, estimator `ceil(chars/4)`):
 
-[Ghi công thức quality 0–5, cách chuẩn hóa recall, phạm vi cộng token/prompt/compact và cách bắt đầu suite với state sạch. Đối chiếu hai lần chạy.]
+**Standard** — 10 conversations / 101 turns / 14 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 2247 | 10214 | 0.000 | 1.00 | 0 | 0 |
+| Advanced | 2367 | 23278 | 1.000 | 5.00 | 612 | 0 |
+
+**Long-Context Stress** — 1 conversation / 16 turns / 3 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 2635 | 21569 | 0.000 | 1.00 | 0 | 0 |
+| Advanced | 2777 | 9623 | 1.000 | 4.33 | 572 | 12 |
+
+**Cách tính** (`lab/src/benchmark.py`):
+
+- **Recall** `recall_points`: chuẩn hóa NFC + `casefold()` cho cả answer và chuỗi kỳ vọng; đủ tất cả = 1, một phần = 0.5, không có hoặc expected rỗng = 0. Cột là trung bình theo câu.
+- **Quality 0–5** `heuristic_quality`: `3 × coverage + 1 (câu trả lời có nội dung, không phải “Đã ghi nhận.”/“chưa có thông tin”) + 1 (gọn: ≤ 60 token)`; answer rỗng = 0. coverage = tỷ lệ chuỗi kỳ vọng xuất hiện. Đây là heuristic offline, **không** phải đánh giá ngữ nghĩa của một LLM: nó không phát hiện câu trả lời chứa thêm fact sai. Baseline được 1.00 vì câu “chưa có thông tin” ngắn (điểm gọn) nhưng không có nội dung. Stress Advanced 4.33 vì 2/3 câu liệt kê style dài hơn 60 token.
+- **Agent tokens only**: tổng token user + assistant của mọi lượt (training + recall), mỗi message một lần.
+- **Prompt tokens processed**: tổng context thực sự dùng ở từng lượt (Baseline: toàn bộ lịch sử thread; Advanced: profile + summary + recent).
+- **Compactions / memory growth**: cộng trên mọi thread của suite (training và recall); growth = tổng (kích thước `User.md` sau − trước) của mọi user trong suite.
+- **Giao thức**: mỗi conversation dùng một training thread; ngay sau đó mỗi câu recall dùng một thread mới riêng; agent chỉ nhận `question`, `expected_contains` chỉ đi vào hàm chấm. Mỗi suite tạo agent mới với `TemporaryDirectory` riêng (`dataclasses.replace(config, state_dir=...)`), nên chạy lại luôn bắt đầu sạch và không đụng `state/` thật.
+- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `820fe81`, `diff` hai output → giống hệt nhau từng byte.
 
 ## Phân tích và test CP5
 
-[Giải thích recall qua instance mới; tại sao Advanced có thể tốn token hơn ở hội thoại ngắn; compact thay đổi prompt load thế nào ở thread dài; memory growth, fact sai, summary mất thông tin và giới hạn so khớp chuỗi.]
+- **Recall qua instance mới**: Advanced ghi fact vào `User.md` trên đĩa, nên một `AdvancedAgent` mới cùng `state_dir`, hỏi ở thread mới, vẫn đọc được hồ sơ (test `test_cross_session_recall`, autograder `test_advanced_recalls_after_instance_restart`). Baseline chỉ có lịch sử trên RAM theo thread nên recall chéo phiên = 0.
+- **Advanced tốn hơn ở hội thoại ngắn**: ở Standard, prompt của Advanced là 23278 so với 10214 của Baseline (gấp ~2.3 lần). Mỗi conversation chỉ có ~10 lượt ngắn, lịch sử Baseline còn nhỏ, trong khi Advanced mang `User.md` (~600 byte ≈ 150 token) vào **mọi** lượt, kể cả 14 lượt recall. Chưa có compaction nào vì lịch sử mỗi thread chưa vượt 600 token. Đây là chi phí thật của persistent memory khi hội thoại ngắn.
+- **Compact ở thread dài**: ở Stress, mỗi lượt ~150 token. Prompt Baseline tăng gần bậc hai theo số lượt (21569), còn Advanced nén 12 lần và chỉ mang summary + 4 message gần nhất (9623, **giảm ~55%**), dù vẫn cộng thêm profile. Token hội thoại gần như bằng nhau (2635 và 2777); phần chênh nhỏ đến từ câu trả lời recall có nội dung của Advanced.
+- **Memory growth**: `User.md` tăng 612 byte (Standard) và 572 byte (Stress). Field đơn trị bị ghi đè nên không phình theo số lần đính chính; field đa trị bị giới hạn 3/8 mục. Tuy vậy file vẫn tăng theo số loại fact, và mọi byte đều bị cộng vào prompt mỗi lượt.
+- **Fact sai, summary mất thông tin**: extractor là heuristic theo quy tắc. Nó vẫn có thể lưu nhầm (ví dụ “cà phê sữa đá” lọt vào “mối quan tâm kỹ thuật”, style lấy từ câu nói về tin tức trong Stress), hoặc bỏ sót cách nói không có trong quy tắc. Summary chỉ giữ fact trích được và 12 từ đầu của 6 message gần nhất, nên các chi tiết khác (ví dụ số liệu trong bốn tin tức của Stress) bị mất sau khi nén.
+- **Giới hạn so khớp chuỗi**: recall chỉ kiểm tra substring. Một câu trả lời liệt kê cả giá trị cũ lẫn mới vẫn được điểm, và substring ngắn có thể khớp nhầm (“ai” nằm trong “lại”, “hai”). Câu mặc định của Baseline được viết để không chứa các chuỗi này (test `test_fallback_texts_do_not_leak_common_expected_substrings`). Test correction kiểm tra cả giá trị **không được** xuất hiện.
 
-[Mô tả bốn test cá nhân và ca ngoài dataset; dẫn log core/student. Nêu một lỗi bạn đã tìm được, cách sửa và bằng chứng kiểm lại.]
+**Test cá nhân** (`lab/results/pytest-student.txt`: 84 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 131 passed):
+
+1. `test_user_markdown_read_write_edit`: tạo/đọc/sửa đúng một lần, edit chuỗi không có → `False`, `file_size` đúng byte, hai user không lẫn, correction qua `upsert_facts` xóa giá trị cũ khỏi file, đọc lại từ instance mới.
+2. `test_compact_trigger`: ≥ 2 lần nén, giữ đúng 2 message cuối (role + content), summary vẫn chứa tên từ message đầu tiên, summary ngắn hơn phần bị thay, thread khác không bị ảnh hưởng.
+3. `test_cross_session_recall` (**ngoài dataset**: “Bảo Khánh”, Cần Thơ → Hải Phòng, data engineer): Baseline nhớ trong thread và quên ở thread mới; Advanced instance mới nhớ cả ba fact; sau correction không còn “Cần Thơ”; user thứ hai dùng trùng thread `t1` không lẫn hồ sơ.
+4. `test_compact_reduces_prompt_load_on_long_thread`: 30 message dài → Advanced có compaction, prompt < 50% Baseline, token hội thoại bằng nhau.
+
+File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn.
+
+**Một lỗi đã tìm được và cách sửa**: khi chạy thử extractor trên dataset, câu “Mình thích markdown vì dễ mở và dễ giải thích cho sinh viên.” bị lưu thành style trả lời “cho sinh viên”, vì regex thấy “thích” và “giải thích” trong cùng câu. Cách sửa: động từ mong muốn phải đứng cách cụm “trả lời/giải thích” tối đa 3 từ. Test `test_style_needs_wish_close_to_answer_cue` (câu khác dataset: “Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.”) fail trước khi sửa và pass sau khi sửa. Ngoài ra, một lượt review toàn bộ code phát hiện extractor bám câu chữ dataset: “Mình có nuôi chó không nhỉ” ghi đè thú cưng thành “chó không nhỉ”, “Sếp mình ở Tokyo” ghi đè nơi ở. Các lỗi này được sửa ở commit `820fe81`, mỗi lỗi có test tái hiện trong `test_memory_helpers.py` (nhóm `test_review_*`).
 
 ## Bonus và tự đánh giá
 
-[Nếu không làm bonus, ghi không thực hiện. Nếu có, ghi tính năng, đối chứng, lợi ích/rủi ro và log đã loại secret. Tự chấm C1–C10/100 và B1–B3/10 riêng; nêu phần còn thiếu.]
+Không thực hiện bonus (B1 confidence threshold, B2 memory decay, B3 live mode).
+
+| Mã | Tiêu chí | Tự chấm | Ghi chú |
+|---|---|---:|---|
+| C1 | Estimator | 5/5 | dùng chung, test cp1 pass |
+| C2 | CRUD + đường dẫn | 10/10 | containment + ID lạ |
+| C3 | Compact | 15/15 | giữ recent, kế thừa summary, giảm prompt ở Stress |
+| C4 | Baseline | 10/10 | |
+| C5 | Persistent recall | 15/15 | recall 1.0 cả hai suite |
+| C6 | Correction, nhiễu, tách user | 9/10 | heuristic có thể sót cách nói lạ |
+| C7 | Định nghĩa chỉ số | 10/10 | |
+| C8 | Giao thức benchmark | 10/10 | hai lần chạy giống nhau |
+| C9 | Test cá nhân | 5/5 | |
+| C10 | Báo cáo + bằng chứng | 9/10 | |
+| | **Bắt buộc** | **98/100** | **Bonus: 0/10** |
+
+Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất các chi tiết không phải fact.
 
 ## AI, tài liệu tham khảo và khó khăn
 
-[Khai công cụ AI và phần hỗ trợ, nguồn tham khảo, cách tự kiểm chứng; nêu khó khăn và quyết định bạn tự giải thích được.]
+- **Công cụ AI**: Claude Code (Claude Opus 5.5). AI hỗ trợ: đọc đề và lập kế hoạch theo checkpoint; viết code `memory_store.py`, hai agent, `benchmark.py` theo quy trình test trước (viết test → thấy fail → code → pass); viết test cá nhân; review toàn bộ code bằng một phiên review độc lập; soạn bản nháp báo cáo này từ log thật.
+- **Cách tự kiểm chứng**: chạy lại toàn bộ test và benchmark trên máy, đọc `User.md` sinh ra trong state tạm, in fact trích được từ từng lượt của hai dataset để soát giá trị rác, so sánh hai lần chạy benchmark bằng `diff`, chạy `check_frozen.py` (39/39 OK).
+- **Tài liệu tham khảo**: tài liệu trong repo đề (`docs/contracts.md`, `docs/CHECKPOINTS.md`, `docs/RUBRIC.md`, `docs/student_guide.md`), helper `lab/src/vi_text.py`.
+- **Khó khăn và quyết định tự giải thích được**: <!-- TODO(Vinh): tự viết 3–5 ý bằng lời của bạn, ví dụ: vì sao chọn fact có cấu trúc thay vì lưu câu nguyên văn; vì sao field đơn trị ghi đè còn style/interests thì gộp; vì sao Advanced tốn prompt hơn ở Standard; trade-off của heuristic so với LLM extraction. -->
