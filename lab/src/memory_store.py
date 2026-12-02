@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -778,3 +779,46 @@ class CompactMemoryManager:
     def compaction_count(self, thread_id: str) -> int:
         thread = self.state.get(thread_id)
         return int(thread["compactions"]) if thread else 0
+
+
+# ---------------------------------------------------------------------------
+# Bonus B3: tiện ích live mode (không import SDK; model được truyền vào từ agent)
+# ---------------------------------------------------------------------------
+
+_LIVE_ROLES = {"user": "human", "assistant": "ai"}
+
+
+def new_live_stats() -> dict[str, float]:
+    """Bộ đếm cho live mode: số lần gọi, lỗi, tổng thời gian, input token provider báo về."""
+
+    return {"calls": 0, "errors": 0, "seconds": 0.0, "provider_input_tokens": 0}
+
+
+def to_live_messages(messages: list[dict[str, str]]) -> list[tuple[str, str]]:
+    """Chuyển message nội bộ (`role`/`content`) sang tuple (role, text) mà chat model LangChain nhận."""
+
+    return [(_LIVE_ROLES.get(item["role"], item["role"]), item["content"]) for item in messages]
+
+
+def invoke_live(model, messages: list[tuple[str, str]], stats: dict[str, float]) -> str | None:
+    """Gọi chat model; trả text, hoặc None nếu lỗi/rỗng (agent sẽ dùng câu offline thay thế)."""
+
+    from model_provider import input_tokens_from_usage, message_text
+
+    started = time.perf_counter()
+    stats["calls"] += 1
+    try:
+        answer = model.invoke(messages)
+    except Exception:  # mạng/ server model lỗi: không làm hỏng lượt hội thoại
+        stats["errors"] += 1
+        return None
+    finally:
+        stats["seconds"] += time.perf_counter() - started
+    reported = input_tokens_from_usage([answer])
+    if reported is not None:
+        stats["provider_input_tokens"] += reported
+    text = unicodedata.normalize("NFC", message_text(answer)).strip()  # giữ xuống dòng / bullet
+    if not text:
+        stats["errors"] += 1
+        return None
+    return text

@@ -288,10 +288,84 @@ def bonus_main() -> None:
     print(format_rows(rows))
 
 
+# ---------------------------------------------------------------------------
+# Bonus B3: so sánh offline và live trên cùng input (`--live`)
+# ---------------------------------------------------------------------------
+
+# 6 conversation đầu của Standard: đủ các loại fact và cả hai correction (nơi ở, nghề nghiệp).
+LIVE_STANDARD_CONVERSATIONS = 6
+
+
+class _RecallRecorder:
+    """Bọc agent để ghi lại câu trả lời ở các thread recall (chỉ phục vụ in log)."""
+
+    def __init__(self, agent) -> None:
+        self.agent = agent
+        self.recall_answers: list[tuple[str, str]] = []
+
+    def reply(self, user_id, thread_id, message):
+        result = self.agent.reply(user_id, thread_id, message)
+        if "-recall-" in thread_id:
+            self.recall_answers.append((message, result["response"]))
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self.agent, name)
+
+
+def live_main() -> None:
+    """Chạy Baseline/Advanced ở cả offline và live (provider thật) trên cùng input, in bảng + thống kê."""
+
+    config = load_config(Path(__file__).resolve().parents[2])
+    if not config.live_mode:
+        print("Live mode chưa bật: đặt LLM_PROVIDER/LLM_MODEL (và API key nếu provider cần) rồi chạy lại.")
+        raise SystemExit(2)
+    print(
+        f"Live benchmark | provider={config.model.provider} model={config.model.model_name} "
+        f"temperature={config.model.temperature} | compact_threshold_tokens={config.compact_threshold_tokens}"
+    )
+    standard = load_conversations(config.data_dir / "conversations.json")[:LIVE_STANDARD_CONVERSATIONS]
+    stress = load_conversations(config.data_dir / "advanced_long_context.json")
+    suites = (
+        (f"Standard (conversation 1-{LIVE_STANDARD_CONVERSATIONS}/10)", standard),
+        ("Long-Context Stress", stress),
+    )
+    for title, conversations in suites:
+        turns = sum(len(conversation["turns"]) for conversation in conversations)
+        questions = sum(len(conversation["recall_questions"]) for conversation in conversations)
+        rows, notes, samples = [], [], []
+        for mode in ("offline", "live"):
+            for name, agent_class in (("Baseline", BaselineAgent), ("Advanced", AdvancedAgent)):
+                with tempfile.TemporaryDirectory(prefix="lab18-live-") as tmp:
+                    suite_config = replace(config, state_dir=Path(tmp))
+                    agent = _RecallRecorder(agent_class(suite_config, force_offline=(mode == "offline")))
+                    rows.append(run_agent_benchmark(f"{name} ({mode})", agent, conversations, suite_config))
+                    if mode == "live":
+                        stats = agent.live_stats
+                        calls = int(stats["calls"]) or 1
+                        notes.append(
+                            f"- {name} (live): {int(stats['calls'])} lần gọi model, {int(stats['errors'])} lỗi/fallback, "
+                            f"tổng {stats['seconds']:.1f}s, trung bình {stats['seconds'] / calls:.2f}s/lượt, "
+                            f"input token provider báo về = {int(stats['provider_input_tokens'])}"
+                        )
+                        samples += [f"- {name} (live) | Q: {q}\n  A: {a}" for q, a in agent.recall_answers]
+        print()
+        print(f"## {title}: {len(conversations)} conversations / {turns} turns / {questions} recall questions")
+        print()
+        print(format_rows(rows))
+        print()
+        print("\n".join(notes))
+        print()
+        print("Câu trả lời recall (live):")
+        print("\n".join(samples))
+
+
 if __name__ == "__main__":
     import sys
 
-    if "--bonus" in sys.argv[1:]:
+    if "--live" in sys.argv[1:]:
+        live_main()
+    elif "--bonus" in sys.argv[1:]:
         bonus_main()
     else:
         main()
