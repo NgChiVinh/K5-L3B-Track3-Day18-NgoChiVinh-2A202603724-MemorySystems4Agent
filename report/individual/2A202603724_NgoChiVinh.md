@@ -4,7 +4,7 @@
 
 - Họ và tên: Ngô Chí Vĩnh
 - MSSV: 2A202603724
-- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `820fe81` (log trong `lab/results/` được sinh từ commit này).
+- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `1d04356` (log trong `lab/results/` được sinh từ commit này).
 - Môi trường: Windows 11, Python 3.12.10, venv `.venv`, chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, mạng hay GPU.
 
 Lệnh tái hiện (Git Bash, từ root repo):
@@ -71,7 +71,7 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 - **Prompt tokens processed**: tổng context thực sự dùng ở từng lượt (Baseline: toàn bộ lịch sử thread; Advanced: profile + summary + recent).
 - **Compactions / memory growth**: cộng trên mọi thread của suite (training và recall); growth = tổng (kích thước `User.md` sau − trước) của mọi user trong suite.
 - **Giao thức**: mỗi conversation dùng một training thread; ngay sau đó mỗi câu recall dùng một thread mới riêng; agent chỉ nhận `question`, `expected_contains` chỉ đi vào hàm chấm. Mỗi suite tạo agent mới với `TemporaryDirectory` riêng (`dataclasses.replace(config, state_dir=...)`), nên chạy lại luôn bắt đầu sạch và không đụng `state/` thật.
-- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `820fe81`, `diff` hai output → giống hệt nhau từng byte.
+- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `1d04356`, `diff` hai output → giống hệt nhau từng byte.
 
 ## Phân tích và test CP5
 
@@ -91,7 +91,7 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 
 File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn.
 
-**Một lỗi đã tìm được và cách sửa**: khi chạy thử extractor trên dataset, câu “Mình thích markdown vì dễ mở và dễ giải thích cho sinh viên.” bị lưu thành style trả lời “cho sinh viên”, vì regex thấy “thích” và “giải thích” trong cùng câu. Cách sửa: động từ mong muốn phải đứng cách cụm “trả lời/giải thích” tối đa 3 từ. Test `test_style_needs_wish_close_to_answer_cue` (câu khác dataset: “Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.”) fail trước khi sửa và pass sau khi sửa. Ngoài ra, một lượt review toàn bộ code phát hiện extractor bám câu chữ dataset: “Mình có nuôi chó không nhỉ” ghi đè thú cưng thành “chó không nhỉ”, “Sếp mình ở Tokyo” ghi đè nơi ở. Các lỗi này được sửa ở commit `820fe81`, mỗi lỗi có test tái hiện trong `test_memory_helpers.py` (nhóm `test_review_*`).
+**Một lỗi đã tìm được và cách sửa**: khi chạy thử extractor trên dataset, câu “Mình thích markdown vì dễ mở và dễ giải thích cho sinh viên.” bị lưu thành style trả lời “cho sinh viên”, vì regex thấy “thích” và “giải thích” trong cùng câu. Cách sửa: động từ mong muốn phải đứng cách cụm “trả lời/giải thích” tối đa 3 từ. Test `test_style_needs_wish_close_to_answer_cue` (câu khác dataset: “Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.”) fail trước khi sửa và pass sau khi sửa. Ngoài ra, một lượt review toàn bộ code phát hiện extractor bám câu chữ dataset: “Mình có nuôi chó không nhỉ” ghi đè thú cưng thành “chó không nhỉ”, “Sếp mình ở Tokyo” ghi đè nơi ở. Các lỗi này được sửa ở commit `1d04356`, mỗi lỗi có test tái hiện trong `test_memory_helpers.py` (nhóm `test_review_*`).
 
 ## Bonus và tự đánh giá
 
