@@ -82,6 +82,8 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 - **Fact sai, summary mất thông tin**: extractor là heuristic theo quy tắc. Nó vẫn có thể lưu nhầm (ví dụ “cà phê sữa đá” lọt vào “mối quan tâm kỹ thuật”, style lấy từ câu nói về tin tức trong Stress), hoặc bỏ sót cách nói không có trong quy tắc. Summary chỉ giữ fact trích được và 12 từ đầu của 6 message gần nhất, nên các chi tiết khác (ví dụ số liệu trong bốn tin tức của Stress) bị mất sau khi nén.
 - **Giới hạn so khớp chuỗi**: recall chỉ kiểm tra substring. Một câu trả lời liệt kê cả giá trị cũ lẫn mới vẫn được điểm, và substring ngắn có thể khớp nhầm (“ai” nằm trong “lại”, “hai”). Câu mặc định của Baseline được viết để không chứa các chuỗi này (test `test_fallback_texts_do_not_leak_common_expected_substrings`). Test correction kiểm tra cả giá trị **không được** xuất hiện.
 
+- **Giới hạn của mô phỏng offline**: mọi con số token là ước lượng `ceil(chars/4)`, không phải tokenizer thật hay hóa đơn API; với tiếng Việt có dấu, tokenizer thật thường cho số khác. Response offline là template deterministic, không phải câu trả lời của LLM, nên “quality” chỉ đo độ phủ chuỗi và độ gọn. Kết quả chứng minh cơ chế memory (nhớ qua phiên, correction, nén ngữ cảnh) hoạt động trên cùng một giao thức, không chứng minh chất lượng hay chi phí của một model thật.
+
 **Test cá nhân** (`lab/results/pytest-student.txt`: 84 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 131 passed):
 
 1. `test_user_markdown_read_write_edit`: tạo/đọc/sửa đúng một lần, edit chuỗi không có → `False`, `file_size` đúng byte, hai user không lẫn, correction qua `upsert_facts` xóa giá trị cũ khỏi file, đọc lại từ instance mới.
