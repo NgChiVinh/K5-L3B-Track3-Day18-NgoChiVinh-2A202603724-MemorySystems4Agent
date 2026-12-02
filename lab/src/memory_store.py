@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,49 +21,88 @@ PROFILE_FIELDS = {
 }
 
 
-def estimate_tokens(text: str) -> int:
-    """TODO CP1: implement a simple token estimator.
+PROFILE_FILENAME = "User.md"
 
-    Example idea:
-    - Strip whitespace
-    - Return 0 for empty text
-    - Approximate tokens from character count, e.g. len(text) / 4
+# Thư mục user "an toàn" được dùng nguyên tên: chữ thường, số, `_`, `-`.
+_SAFE_USER_DIR = re.compile(r"^[a-z0-9_-]{1,64}$")
+# Tên thiết bị dành riêng của Windows: không được dùng làm tên thư mục.
+_WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)}
+
+
+def estimate_tokens(text: str) -> int:
+    """Ước lượng token ~ 4 ký tự / token (sau khi bỏ khoảng trắng hai đầu).
+
+    Dùng chung cho cả hai agent và benchmark để mọi con số cùng một thước đo.
+    Đây là xấp xỉ, không phải tokenizer thật của model.
     """
 
-    raise NotImplementedError
+    stripped = (text or "").strip()
+    if not stripped:
+        return 0
+    return math.ceil(len(stripped) / 4)
 
 
 @dataclass
 class UserProfileStore:
-    """Persistent storage for `User.md`.
-
-    TODO CP1:
-    - Map each user id to one markdown file
-    - Support read / write / edit operations
-    - Optionally expose helpers like `facts()` or `upsert_fact()`
-    """
+    """Lưu hồ sơ bền vững: mỗi user một file `<root_dir>/<user_dir>/User.md`."""
 
     root_dir: Path
 
     def path_for(self, user_id: str) -> Path:
-        # TODO CP1: slugify or sanitize the user id before building the file path.
-        raise NotImplementedError
+        """Ánh xạ user id → đường dẫn `User.md`, không bao giờ thoát khỏi `root_dir`.
+
+        - ID an toàn (chữ thường/số/`_`/`-`, không phải tên reserved của Windows) dùng nguyên.
+        - ID khác (có hoa, dấu, khoảng trắng, `/`, `..`, `C:`...) → slug + 12 ký tự sha256
+          của ID gốc, nên hai ID khác nhau không dùng chung file (kể cả `UserA` vs `usera`
+          trên Windows vốn không phân biệt hoa thường).
+        """
+
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        if _SAFE_USER_DIR.match(user_id) and user_id not in _WINDOWS_RESERVED:
+            dir_name = user_id
+        else:
+            slug = re.sub(r"[^a-z0-9_-]+", "-", user_id.casefold()).strip("-")[:40] or "user"
+            digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
+            dir_name = f"{slug}-{digest}"
+        root = Path(self.root_dir).resolve()
+        path = (root / dir_name / PROFILE_FILENAME).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"unsafe user_id: {user_id!r}")
+        return path
 
     def read_text(self, user_id: str) -> str:
-        # TODO CP1: return file content or an empty default markdown profile.
-        raise NotImplementedError
+        """Nội dung `User.md`, hoặc chuỗi rỗng nếu user chưa có hồ sơ."""
+
+        path = self.path_for(user_id)
+        if not path.exists():
+            return ""
+        return path.read_bytes().decode("utf-8")
 
     def write_text(self, user_id: str, content: str) -> Path:
-        # TODO CP1: write markdown to disk and return the file path.
-        raise NotImplementedError
+        """Ghi đè `User.md` (UTF-8, giữ nguyên newline để `file_size` đúng trên Windows)."""
+
+        path = self.path_for(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode("utf-8"))
+        return path
 
     def edit_text(self, user_id: str, search_text: str, replacement: str) -> bool:
-        # TODO CP1: replace one occurrence inside User.md and return whether it changed.
-        raise NotImplementedError
+        """Thay lần xuất hiện đầu tiên của `search_text`; trả False nếu không tìm thấy."""
+
+        if not search_text:
+            return False
+        current = self.read_text(user_id)
+        if search_text not in current:
+            return False
+        self.write_text(user_id, current.replace(search_text, replacement, 1))
+        return True
 
     def file_size(self, user_id: str) -> int:
-        # TODO CP1: return the current file size in bytes.
-        raise NotImplementedError
+        """Kích thước `User.md` theo byte (0 nếu chưa có)."""
+
+        path = self.path_for(user_id)
+        return path.stat().st_size if path.exists() else 0
 
 
 def extract_profile_updates(message: str) -> dict[str, str]:
