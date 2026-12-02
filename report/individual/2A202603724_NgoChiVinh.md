@@ -4,7 +4,7 @@
 
 - Họ và tên: Ngô Chí Vĩnh
 - MSSV: 2A202603724
-- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `c364f35` (log trong `lab/results/` được sinh từ commit này).
+- Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `7676644` (log trong `lab/results/` được sinh từ commit này; live log cần Ollama, xem mục B3).
 - Môi trường: Windows 11, Python 3.12.10, venv `.venv`, chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, mạng hay GPU.
 
 Lệnh tái hiện (Git Bash, từ root repo):
@@ -71,7 +71,7 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 - **Prompt tokens processed**: tổng context thực sự dùng ở từng lượt (Baseline: toàn bộ lịch sử thread; Advanced: profile + summary + recent).
 - **Compactions / memory growth**: cộng trên mọi thread của suite (training và recall); growth = tổng (kích thước `User.md` sau − trước) của mọi user trong suite.
 - **Giao thức**: mỗi conversation dùng một training thread; ngay sau đó mỗi câu recall dùng một thread mới riêng; agent chỉ nhận `question`, `expected_contains` chỉ đi vào hàm chấm. Mỗi suite tạo agent mới với `TemporaryDirectory` riêng (`dataclasses.replace(config, state_dir=...)`), nên chạy lại luôn bắt đầu sạch và không đụng `state/` thật.
-- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `c364f35`, `diff` hai output → giống hệt nhau từng byte.
+- **Lặp lại**: chạy `python lab/src/benchmark.py` hai lần trên commit `7676644`, `diff` hai output → giống hệt nhau từng byte.
 
 ## Phân tích và test CP5
 
@@ -84,20 +84,20 @@ Từ `lab/results/benchmark.txt` (offline, `compact_threshold_tokens=600`, `comp
 
 - **Giới hạn của mô phỏng offline**: mọi con số token là ước lượng `ceil(chars/4)`, không phải tokenizer thật hay hóa đơn API; với tiếng Việt có dấu, tokenizer thật thường cho số khác. Response offline là template deterministic, không phải câu trả lời của LLM, nên “quality” chỉ đo độ phủ chuỗi và độ gọn. Kết quả chứng minh cơ chế memory (nhớ qua phiên, correction, nén ngữ cảnh) hoạt động trên cùng một giao thức, không chứng minh chất lượng hay chi phí của một model thật.
 
-**Test cá nhân** (`lab/results/pytest-student.txt`: 91 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 138 passed):
+**Test cá nhân** (`lab/results/pytest-student.txt`: 95 passed; `pytest-core.txt`: 27 passed; toàn bộ suite: 142 passed):
 
 1. `test_user_markdown_read_write_edit`: tạo/đọc/sửa đúng một lần, edit chuỗi không có → `False`, `file_size` đúng byte, hai user không lẫn, correction qua `upsert_facts` xóa giá trị cũ khỏi file, đọc lại từ instance mới.
 2. `test_compact_trigger`: ≥ 2 lần nén, giữ đúng 2 message cuối (role + content), summary vẫn chứa tên từ message đầu tiên, summary ngắn hơn phần bị thay, thread khác không bị ảnh hưởng.
 3. `test_cross_session_recall` (**ngoài dataset**: “Bảo Khánh”, Cần Thơ → Hải Phòng, data engineer): Baseline nhớ trong thread và quên ở thread mới; Advanced instance mới nhớ cả ba fact; sau correction không còn “Cần Thơ”; user thứ hai dùng trùng thread `t1` không lẫn hồ sơ.
 4. `test_compact_reduces_prompt_load_on_long_thread`: 30 message dài → Advanced có compaction, prompt < 50% Baseline, token hội thoại bằng nhau.
 
-File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn. File `test_bonus.py` chứa 7 test cho bonus B1/B2.
+File bổ sung `lab/tests/student/test_memory_helpers.py` gồm các ca ngoài dataset: đường dẫn với ID lạ, câu hỏi không có dấu `?`, phủ định, câu đùa, đi công tác, người khác (“sếp mình ở Tokyo”), quá khứ/dự định, địa danh và nghề không có trong danh sách sẵn. File `test_bonus.py` chứa 7 test cho bonus B1/B2, `test_live.py` chứa 4 test cho B3 (dùng model giả).
 
 **Một lỗi đã tìm được và cách sửa**: khi chạy thử extractor trên dataset, câu “Mình thích markdown vì dễ mở và dễ giải thích cho sinh viên.” bị lưu thành style trả lời “cho sinh viên”, vì regex thấy “thích” và “giải thích” trong cùng câu. Cách sửa: động từ mong muốn phải đứng cách cụm “trả lời/giải thích” tối đa 3 từ. Test `test_style_needs_wish_close_to_answer_cue` (câu khác dataset: “Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.”) fail trước khi sửa và pass sau khi sửa. Ngoài ra, một lượt review toàn bộ code phát hiện extractor bám câu chữ dataset: “Mình có nuôi chó không nhỉ” ghi đè thú cưng thành “chó không nhỉ”, “Sếp mình ở Tokyo” ghi đè nơi ở. Các lỗi này được sửa ở commit `1d04356`, mỗi lỗi có test tái hiện trong `test_memory_helpers.py` (nhóm `test_review_*`).
 
 ## Bonus và tự đánh giá
 
-Thực hiện **B1** (confidence threshold) và **B2** (memory decay có kiểm soát). Không làm B3 (live mode). Cả hai chạy offline, xác định, có test ở `lab/tests/student/test_bonus.py` (7 test). Đối chứng trước/sau được sinh bằng `python lab/src/benchmark.py --bonus` và lưu ở `lab/results/bonus.txt` (chạy hai lần, output giống hệt nhau). Log không chứa secret vì không dùng API key.
+Thực hiện cả ba phần: **B1** (confidence threshold), **B2** (memory decay có kiểm soát) và **B3** (live mode với Ollama). B1 và B2 chạy offline, xác định, có test ở `lab/tests/student/test_bonus.py` (7 test). Đối chứng trước/sau được sinh bằng `python lab/src/benchmark.py --bonus` và lưu ở `lab/results/bonus.txt` (chạy hai lần, output giống hệt nhau). Log không chứa secret vì không dùng API key.
 
 Benchmark bắt buộc **không đổi**: với ngưỡng mặc định 0.7, không fact nào của hai dataset bị loại, và decay mặc định tắt. `lab/results/benchmark.txt` giống từng số với lần chạy trước khi làm bonus.
 
@@ -147,6 +147,47 @@ Benchmark bắt buộc **không đổi**: với ngưỡng mặc định 0.7, kh�
 
 - **Giải thích**: decay giảm kích thước hồ sơ và prompt (fact không còn được dùng thì không bị mang vào mọi lượt), và có thể tự dọn fact đã lỗi thời. Nhưng nó **không phân biệt được** fact cũ với fact vẫn đúng mà người dùng ít nhắc lại. Thú cưng hay món ăn yêu thích vẫn đúng nhưng bị quên nên recall giảm. Với ngưỡng 30 lượt, Standard giữ recall 1.0; với 10 lượt recall giảm còn 0.821. Vì vậy decay để mặc định tắt và chỉ nên bật với ngưỡng lớn, hoặc chỉ áp cho field dễ thay đổi.
 
+### B3 — Live mode (Ollama, chạy local)
+
+- **Cách làm**:
+  - Hai agent bật live khi `LabConfig.live_mode` là True (do `config.py` quyết định từ `LLM_PROVIDER`/`LLM_MODEL` + credentials) và không bị `force_offline`. Chat model tạo bằng `build_chat_model(self.config.model)` (`_maybe_build_langchain_agent`), nên đổi provider chỉ cần đổi biến môi trường.
+  - Memory vẫn do code quản lý: extractor (có ngưỡng B1) ghi `User.md`, `CompactMemoryManager` nén lịch sử. Model chỉ sinh câu trả lời:
+    - Baseline gửi lịch sử của thread hiện tại.
+    - Advanced gửi system prompt gồm hướng dẫn + `User.md` + summary, cùng các recent messages.
+  - Lỗi gọi model (mất kết nối, trả rỗng) → dùng câu trả lời offline, đánh dấu `mode = "offline-fallback"`, đếm vào `live_stats["errors"]`.
+  - Prompt token cộng thêm phần system prompt; input token do provider báo về được ghi riêng để đối chiếu.
+  - Thư viện live cài trong môi trường riêng `d:\lab18-vinuni\.venv-live` (ngoài repo), `.venv` của phần bắt buộc không đổi. Phần bắt buộc và mọi test vẫn chạy offline, không cần key: test `test_live.py` (4 test) dùng chat model giả.
+- **Tái hiện** (Git Bash, cần Ollama đã `pull` model; không có API key nào):
+
+  ```bash
+  python -m venv ../.venv-live && ../.venv-live/Scripts/python -m pip install -r lab/config/requirements-live.txt
+  LLM_PROVIDER=ollama LLM_MODEL=qwen2.5:7b-instruct ../.venv-live/Scripts/python lab/src/benchmark.py --live
+  ```
+
+- **Đối chứng offline và live** (`lab/results/live-ollama.txt`, model `qwen2.5:7b-instruct`, temperature 0, GPU RTX 4050 6 GB). Phạm vi live: toàn bộ Stress và 6/10 conversation đầu của Standard (gồm cả hai correction nơi ở và nghề) để giới hạn thời gian chạy:
+
+| Suite | Agent | Prompt tokens (ước lượng) | Input token provider | Recall | Quality | Thời gian TB/lượt |
+|---|---|---:|---:|---:|---:|---:|
+| Standard 1–6 | Baseline offline | 5696 | — | 0.000 | 1.00 | — |
+| Standard 1–6 | Advanced offline | 12775 | — | 1.000 | 5.00 | — |
+| Standard 1–6 | Baseline live | 14617 | 19590 | 0.250 | 2.69 | 1.34 s |
+| Standard 1–6 | Advanced live | 26000 | 33275 | 0.938 | 4.88 | 1.48 s |
+| Stress | Baseline offline | 21569 | — | 0.000 | 1.00 | — |
+| Stress | Advanced offline | 9623 | — | 1.000 | 4.33 | — |
+| Stress | Baseline live | 27555 | 31618 | 0.000 | 2.00 | 2.61 s |
+| Stress | Advanced live | 12371 | 14562 | 1.000 | 5.00 | 2.76 s |
+
+- **Nhận xét**:
+  - Advanced live giữ recall gần như offline nhờ cùng `User.md`. Một câu chỉ được 0.5: hỏi “tên và mối quan tâm chính”, model nhắc “AI ứng dụng” nhưng bỏ “Python”. Ở Stress, Advanced live vẫn chọn đúng Đà Nẵng / MLOps engineer dù được hỏi kèm Huế, Hà Nội, product manager.
+  - **Baseline live bịa thông tin**: “đồ uống yêu thích là cà phê đen”, “bạn thích trả lời ngắn gọn” (lấy từ chính system prompt của nó). Recall so khớp chuỗi vẫn cho điểm vì có chữ “ngắn gọn”, nên Baseline live có 0.250 thay vì 0. Đây là bằng chứng thật cho giới hạn của cách chấm substring.
+  - Câu trả lời live dài hơn template offline, nên token hội thoại gần gấp đôi, và ở Stress Advanced nén 19 lần thay vì 12. Compact vẫn giữ prompt Advanced thấp hơn Baseline khoảng 55% (12371 so với 27555).
+  - Input token thật do provider báo về cao hơn ước lượng `ceil(chars/4)` khoảng 15–30%, do chat template, system prompt và cách tokenizer tách tiếng Việt. Số ước lượng chỉ để so sánh tương đối.
+- **Chi phí / rủi ro**:
+  - Chạy local nên không tốn tiền API. Chi phí là thời gian GPU: khoảng 1.3–2.8 s mỗi lượt, lần đầu mất ~60 s để nạp model. Với API trả phí, chi phí tỷ lệ với input token, và Advanced ở hội thoại ngắn tốn input hơn Baseline (33275 so với 19590) vì luôn mang `User.md`.
+  - Model nhỏ có thể bịa, đổi ngôi (“nghề hiện tại của tôi”), hoặc liệt kê cả giá trị cũ khi phủ định (“Huế và Hà Nội không phải nơi tôi ở”).
+  - Kết quả live không đảm bảo lặp lại từng chữ dù temperature 0. Log là một lần chạy thực tế.
+  - Dữ liệu là hội thoại mẫu, không phải dữ liệu cá nhân thật. Log không chứa key (Ollama không cần key).
+
 ### Tự đánh giá
 
 | Mã | Tiêu chí | Tự chấm | Ghi chú |
@@ -164,8 +205,8 @@ Benchmark bắt buộc **không đổi**: với ngưỡng mặc định 0.7, kh�
 | | **Bắt buộc** | **98/100** | |
 | B1 | Confidence threshold | 3/3 | có đối chứng trước/sau, test ca tin cậy thấp/cao |
 | B2 | Memory decay | 3/3 | test thời gian xác định, đối chứng, nêu rủi ro |
-| B3 | Live mode | 0/4 | không thực hiện |
-| | **Bonus** | **6/10** | |
+| B3 | Live mode | 4/4 | Ollama local, so offline/live, nêu chi phí/rủi ro, log không có secret |
+| | **Bonus** | **10/10** | |
 
 Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất các chi tiết không phải fact; danh sách từ rào đón của B1 và ngưỡng decay của B2 là heuristic chọn tay.
 

@@ -1,0 +1,83 @@
+Live benchmark | provider=ollama model=qwen2.5:7b-instruct temperature=0.0 | compact_threshold_tokens=600
+
+## Standard (conversation 1-6/10): 6 conversations / 60 turns / 8 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (offline) | 1279 | 5696 | 0.000 | 1.00 | 0 | 0 |
+| Advanced (offline) | 1304 | 12775 | 1.000 | 5.00 | 607 | 0 |
+| Baseline (live) | 2645 | 14617 | 0.250 | 2.69 | 0 | 0 |
+| Advanced (live) | 2552 | 26000 | 0.938 | 4.88 | 607 | 0 |
+
+- Baseline (live): 68 lần gọi model, 0 lỗi/fallback, tổng 91.0s, trung bình 1.34s/lượt, input token provider báo về = 19590
+- Advanced (live): 68 lần gọi model, 0 lỗi/fallback, tổng 100.5s, trung bình 1.48s/lượt, input token provider báo về = 33275
+
+Câu trả lời recall (live):
+- Baseline (live) | Q: Mình tên gì và đồ uống yêu thích là gì?
+  A: Xin chào! Bạn chưa cung cấp thông tin về tên và đồ uống yêu thích của bạn.
+- Baseline (live) | Q: Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.
+  A: Bạn thích tôi trả lời ngắn gọn và trực tiếp. Về đồ uống, bạn yêu thích cà phê đen.
+- Baseline (live) | Q: Tên mình là gì và mình thích kiểu trả lời như thế nào?
+  A: Bạn chưa nói tên mình là gì. Về kiểu trả lời, bạn thích trả lời ngắn gọn bằng tiếng Việt.
+- Baseline (live) | Q: Hiện tại mình đang ở đâu?
+  A: Xin lỗi, bạn chưa cung cấp thông tin về vị trí của mình. Tôi không thể xác định nơi bạn đang ở.
+- Baseline (live) | Q: Món ăn yêu thích của mình là gì và mình nuôi con gì?
+  A: Xin lỗi, tôi không biết vì chúng tôi chưa thảo luận về những thông tin này.
+- Baseline (live) | Q: Bạn biết DũngCT là ai không? Hãy nhắc ngắn gọn tên và mối quan tâm chính của mình.
+  A: DũngCT là tên của một người, nhưng tôi không biết mối quan tâm chính của họ là gì.
+- Baseline (live) | Q: Hiện tại mình làm nghề gì và mình còn ở Huế không?
+  A: Xin lỗi, tôi không biết thông tin về bạn. Bạn chưa cung cấp đủ thông tin cho tôi biết bạn đang làm nghề gì và hiện tại bạn có ở Huế không.
+- Baseline (live) | Q: Nếu phải chọn giữa nghề cũ và nghề mới, nghề hiện tại của mình là gì?
+  A: Bạn đang làm nghề cũ hiện tại của mình.
+- Advanced (live) | Q: Mình tên gì và đồ uống yêu thích là gì?
+  A: Bạn tên là DũngCT và đồ uống yêu thích của bạn là cà phê sữa đá.
+- Advanced (live) | Q: Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.
+  A: - Style trả lời: ngắn gọn, rõ ý và có ví dụ thực tế
+- Đồ uống yêu thích: cà phê sữa đá
+- Advanced (live) | Q: Tên mình là gì và mình thích kiểu trả lời như thế nào?
+  A: Tên bạn là DũngCT. Bạn thích kiểu trả lời ngắn gọn, rõ ý và có ví dụ thực tế.
+- Advanced (live) | Q: Hiện tại mình đang ở đâu?
+  A: Bạn đang ở Huế.
+- Advanced (live) | Q: Món ăn yêu thích của mình là gì và mình nuôi con gì?
+  A: Món ăn yêu thích của bạn là mì Quảng, và bạn nuôi một con corgi tên Bơ.
+- Advanced (live) | Q: Bạn biết DũngCT là ai không? Hãy nhắc ngắn gọn tên và mối quan tâm chính của mình.
+  A: DũngCT là backend engineer ở Huế. Mối quan tâm chính của DũngCT là AI ứng dụng và cà phê sữa đá.
+- Advanced (live) | Q: Hiện tại mình làm nghề gì và mình còn ở Huế không?
+  A: Bạn hiện tại là MLOps engineer và vẫn đang ở Huế.
+- Advanced (live) | Q: Nếu phải chọn giữa nghề cũ và nghề mới, nghề hiện tại của mình là gì?
+  A: Nghề hiện tại của tôi là MLOps engineer.
+
+## Long-Context Stress: 1 conversations / 16 turns / 3 recall questions
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (offline) | 2635 | 21569 | 0.000 | 1.00 | 0 | 0 |
+| Advanced (offline) | 2777 | 9623 | 1.000 | 4.33 | 572 | 12 |
+| Baseline (live) | 3276 | 27555 | 0.000 | 2.00 | 0 | 0 |
+| Advanced (live) | 3331 | 12371 | 1.000 | 5.00 | 572 | 19 |
+
+- Baseline (live): 19 lần gọi model, 0 lỗi/fallback, tổng 49.6s, trung bình 2.61s/lượt, input token provider báo về = 31618
+- Advanced (live): 19 lần gọi model, 0 lỗi/fallback, tổng 52.5s, trung bình 2.76s/lượt, input token provider báo về = 14562
+
+Câu trả lời recall (live):
+- Baseline (live) | Q: Sang thread mới rồi, nhắc lại giúp mình tên, nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời mình thích.
+  A: Tên bạn là gì? Nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời bạn thích là gì?
+- Baseline (live) | Q: Nếu ai đó nhắc Huế, Hà Nội hay product manager, đâu mới là nghề nghiệp và nơi ở hiện tại của mình?
+  A: Chưa biết. Bạn chưa cung cấp thông tin về nghề nghiệp và nơi ở hiện tại của mình.
+- Baseline (live) | Q: Nhắc lại giúp mình tên và style trả lời mình thích trong stress test này.
+  A: Tên của tôi là AI trợ lý. Style trả lời của tôi là ngắn gọn và chính xác, dựa trên thông tin bạn cung cấp.
+- Advanced (live) | Q: Sang thread mới rồi, nhắc lại giúp mình tên, nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời mình thích.
+  A: - Tên: DũngCT Stress
+- Nghề nghiệp hiện tại: MLOps engineer
+- Nơi ở hiện tại: Đà Nẵng
+- Style trả lời mong muốn: 3 bullet ngắn, có ví dụ thực chiến, và ưu tiên so sánh trade-off; nhấn trade-off giữa recall và token cost.
+- Advanced (live) | Q: Nếu ai đó nhắc Huế, Hà Nội hay product manager, đâu mới là nghề nghiệp và nơi ở hiện tại của mình?
+  A: Nghề nghiệp hiện tại của tôi là MLOps engineer, và tôi đang ở Đà Nẵng. Huế và Hà Nội không phải là nơi tôi đang ở. Product manager không phải là nghề nghiệp của tôi.
+- Advanced (live) | Q: Nhắc lại giúp mình tên và style trả lời mình thích trong stress test này.
+  A: Tên: DũngCT Stress
+
+Style trả lời:
+- Có phần định lượng
+- 3 bullet ngắn
+- Ví dụ thực chiến
+- Nhấn trade-off giữa recall và token cost
