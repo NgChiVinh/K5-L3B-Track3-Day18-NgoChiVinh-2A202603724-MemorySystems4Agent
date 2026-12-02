@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from memory_store import UserProfileStore, estimate_tokens
+from memory_store import (
+    PROFILE_HEADER,
+    UserProfileStore,
+    estimate_tokens,
+    extract_profile_updates,
+    is_query,
+    merge_fact,
+)
 
 
 @pytest.mark.parametrize("uid", ["Lan Anh", "UserA", "CON", "../x", "a/b", "C:/x", "ngọc_an", ""])
@@ -36,3 +43,102 @@ def test_estimator_is_shared_and_stable():
     assert estimate_tokens("") == 0 and estimate_tokens("  \n") == 0
     assert estimate_tokens("abcd") == 1 and estimate_tokens("abcde") == 2
     assert estimate_tokens("  abcd  ") == estimate_tokens("abcd")
+
+
+# ---------------------------------------------------------------------------
+# Task 2: trích fact, correction, nhiễu và lưu fact vào User.md
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("msg,field,value", [
+    ("Tôi tên là Bảo Khánh.", "name", "Bảo Khánh"),
+    ("Chào bạn, mình tên là Minh Khoa, hiện ở Cần Thơ.", "name", "Minh Khoa"),
+    ("Chào bạn, mình tên là Minh Khoa, hiện ở Cần Thơ.", "location", "Cần Thơ"),
+    ("Tôi sống ở Quảng Ngãi.", "location", "Quảng Ngãi"),
+    ("Mình không còn ở Huế, giờ chuyển ra Hải Phòng.", "location", "Hải Phòng"),
+    ("Lúc đầu mình nói ở Vinh, nhưng thực ra mình đang làm việc ở Đà Lạt.", "location", "Đà Lạt"),
+    ("Giờ mình đang ở Vinh chứ không còn ở Huế nữa.", "location", "Vinh"),
+    ("Mình không còn làm frontend developer nữa, giờ chuyển sang data engineer.", "profession", "data engineer"),
+    ("Mình làm QA engineer chứ không còn là web developer.", "profession", "QA engineer"),
+    ("Tôi là giáo viên.", "profession", "giáo viên"),
+    ("Đồ uống yêu thích của mình là trà đào.", "favorite_drink", "trà đào"),
+    ("Món ăn yêu thích là bún bò.", "favorite_food", "bún bò"),
+    ("Mình nuôi một con mèo tên Mướp.", "pet", "mèo tên Mướp"),
+])
+def test_extracts_fact(msg, field, value):
+    assert extract_profile_updates(msg).get(field) == value
+
+
+@pytest.mark.parametrize("msg", [
+    "Bạn có nhớ mình ở Cần Thơ không?",
+    "Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.",
+    "Bạn thử nhớ lại xem đồ uống yêu thích của mình là gì.",
+    "Singapore chỉ là nơi đi công tác, mình không sống ở đó.",
+    "Data scientist chỉ là câu đùa thôi.",
+    "Có lúc mình đùa là chuyển sang làm product manager, nhưng đó chỉ là câu đùa.",
+    "Nếu sau này mình nhắc Vinh thì đừng coi là nơi ở.",
+    "Lát nữa mình sẽ hỏi lại về style trả lời và nơi ở hiện tại.",
+])
+def test_ignores_queries_and_noise(msg):
+    assert extract_profile_updates(msg) == {}
+
+
+def test_style_and_interests_are_collected():
+    facts = extract_profile_updates("Mình muốn bạn trả lời ngắn gọn, có ví dụ thực tế.")
+    assert facts.get("response_style") == "ngắn gọn, có ví dụ thực tế"
+    facts = extract_profile_updates("Mình thích Rust, Go và leo núi vì thấy thư giãn.")
+    assert facts.get("interests") == "Rust; Go; leo núi"
+    assert "interests" not in extract_profile_updates("Mình không thích câu trả lời lan man.")
+
+
+def test_style_needs_wish_close_to_answer_cue():
+    # "thích" ở xa cụm "giải thích" không phải mong muốn về cách trả lời.
+    facts = extract_profile_updates("Mình thích SQL vì dễ đọc và dễ giải thích cho đồng nghiệp.")
+    assert "response_style" not in facts
+    assert facts.get("interests") == "SQL"
+    facts = extract_profile_updates("Mình rất thích các câu trả lời có bảng so sánh.")
+    assert facts.get("response_style") == "có bảng so sánh"
+
+
+def test_context_dependent_items_are_not_interests():
+    assert "interests" not in extract_profile_updates("Mình thích bài báo này vì viết rõ.")
+    assert "interests" not in extract_profile_updates("Mình thích kiểu trình bày đó.")
+
+
+def test_is_query_detects_requests_without_question_mark():
+    assert is_query("Nhắc lại giúp mình nơi ở hiện tại.")
+    assert is_query("Tóm tắt ngắn về mình.")
+    assert is_query("Mình tên gì?")
+    assert not is_query("Mình tên là Lan.")
+    assert not is_query("Bạn ghi nhớ giúp mình nhé.")
+
+
+def test_merge_fact_single_and_multi_value():
+    assert merge_fact("location", "Huế", "Vinh") == "Vinh"
+    assert merge_fact("interests", None, "Python") == "Python"
+    assert merge_fact("interests", "Python; Go", "Rust; python") == "Go; Rust; python"
+    many = "; ".join(f"m{i}" for i in range(10))
+    assert merge_fact("interests", None, many).split("; ") == [f"m{i}" for i in range(2, 10)]
+    assert merge_fact("response_style", "a; b; c", "d") == "b; c; d"
+
+
+def test_upsert_correction_and_preserves_free_text(tmp_path):
+    store = UserProfileStore(tmp_path / "p")
+    store.write_text("u", "Ghi chú tự do.\n")
+    assert store.upsert_facts("u", {"location": "Huế"}) is True
+    assert store.upsert_facts("u", {"location": "Huế"}) is False
+    store.upsert_facts("u", {"location": "Vinh"})
+    text = store.read_text("u")
+    assert "Ghi chú tự do." in text and "Vinh" in text and "Huế" not in text
+    assert UserProfileStore(tmp_path / "p").facts("u") == {"location": "Vinh"}
+
+
+def test_upsert_on_new_user_writes_header_and_lines(tmp_path):
+    store = UserProfileStore(tmp_path / "p")
+    assert store.upsert_facts("u", {}) is False
+    assert store.file_size("u") == 0
+    store.upsert_facts("u", {"name": "Lan", "interests": "Python"})
+    store.upsert_facts("u", {"interests": "Go"})
+    text = store.read_text("u")
+    assert text.startswith(PROFILE_HEADER)
+    assert store.facts("u") == {"name": "Lan", "interests": "Python; Go"}

@@ -42,6 +42,13 @@ def test_user_markdown_read_write_edit(tmp_path: Path) -> None:
     # Đọc lại từ instance mới: dữ liệu nằm trên đĩa, không phải RAM.
     assert UserProfileStore(tmp_path / "profiles").read_text("u1") == "- z\n- a\n"
 
+    # Fact có cấu trúc: correction thay giá trị cũ, file không còn giá trị cũ.
+    assert store.upsert_facts("u3", {"location": "Đà Nẵng", "profession": "backend engineer"}) is True
+    assert store.upsert_facts("u3", {"location": "Huế"}) is True
+    reloaded = UserProfileStore(tmp_path / "profiles")
+    assert reloaded.facts("u3") == {"location": "Huế", "profession": "backend engineer"}
+    assert "Đà Nẵng" not in reloaded.read_text("u3")
+
 
 def test_compact_trigger(tmp_path: Path) -> None:
     """TODO CP5: verify long threads trigger compaction."""

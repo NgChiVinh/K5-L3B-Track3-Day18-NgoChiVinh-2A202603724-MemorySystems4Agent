@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from vi_text import find_known_locations, normalize_text, split_sentences
 
 # Schema gợi ý (CHO SẴN): các field mà câu hỏi recall trong `lab/raw-data/` cần tới.
 # Không bắt buộc lưu đúng dạng key-value này (lưu câu khẳng định nguyên văn rồi truy xuất
@@ -22,6 +25,12 @@ PROFILE_FIELDS = {
 
 
 PROFILE_FILENAME = "User.md"
+PROFILE_HEADER = "# User Profile\n\n"
+# Field nhiều giá trị: gộp và giữ N mục mới nhất. Field còn lại: giá trị mới ghi đè (correction).
+MULTI_VALUE_LIMITS = {"response_style": 3, "interests": 8}
+MULTI_VALUE_SEPARATOR = "; "
+# Một dòng fact trong User.md: `- <Nhãn> (<field>): <giá trị>`.
+_FACT_LINE = re.compile(r"^- .*?\((?P<field>[a-z_]+)\): (?P<value>.*)$", re.MULTILINE)
 
 # Thư mục user "an toàn" được dùng nguyên tên: chữ thường, số, `_`, `-`.
 _SAFE_USER_DIR = re.compile(r"^[a-z0-9_-]{1,64}$")
@@ -104,27 +113,283 @@ class UserProfileStore:
         path = self.path_for(user_id)
         return path.stat().st_size if path.exists() else 0
 
+    def facts(self, user_id: str) -> dict[str, str]:
+        """Đọc các dòng fact có cấu trúc trong `User.md` thành dict field → giá trị."""
 
-def extract_profile_updates(message: str) -> dict[str, str]:
-    """TODO CP1: convert raw user text into stable profile facts.
+        return {
+            match.group("field"): match.group("value").strip()
+            for match in _FACT_LINE.finditer(self.read_text(user_id))
+            if match.group("field") in PROFILE_FIELDS
+        }
 
-    Field cần nhớ: xem `PROFILE_FIELDS` ở đầu file.
+    def upsert_facts(self, user_id: str, updates: dict[str, str]) -> bool:
+        """Thêm/cập nhật fact trong `User.md`; giữ nguyên mọi dòng text khác.
 
-    Không cần viết regex cho mọi cách nói. Hai hướng đều hợp lệ:
-    - đơn giản: giữ các câu khẳng định ổn định (bỏ câu hỏi) làm "ghi chú", recall bằng từ khoá
-    - có cấu trúc (bonus): tách thành field theo `PROFILE_FIELDS`
+        Field đơn trị bị ghi đè (đây là cách xử lý correction); field đa trị được gộp qua
+        `merge_fact`. Chỉ ghi file khi nội dung thật sự đổi. Trả True nếu đã ghi.
+        """
 
-    Có thể dùng helper cho sẵn trong `vi_text.py`: `normalize_text()`, `split_sentences()`,
-    `find_known_locations()`.
+        clean = {
+            key: normalize_text(value)
+            for key, value in updates.items()
+            if key in PROFILE_FIELDS and normalize_text(value)
+        }
+        if not clean:
+            return False
+        original = self.read_text(user_id)
+        text = original if original.strip() else PROFILE_HEADER
+        for key, value in clean.items():
+            line_pattern = re.compile(rf"^- .*?\({key}\): (?P<value>.*)$", re.MULTILINE)
+            match = line_pattern.search(text)
+            merged = merge_fact(key, match.group("value").strip() if match else None, value)
+            line = f"- {PROFILE_FIELDS[key]} ({key}): {merged}"
+            if match:
+                text = text[: match.start()] + line + text[match.end() :]
+            else:
+                if not text.endswith("\n"):
+                    text += "\n"
+                text += line + "\n"
+        if text == original:
+            return False
+        self.write_text(user_id, text)
+        return True
 
-    Pseudocode:
-    1. Tách câu, bỏ câu hỏi.
-    2. Lấy fact từ câu khẳng định; cẩn thận với đính chính ("không còn...", "giờ chuyển sang...")
-       và nhiễu ("chỉ là câu đùa", "chỉ là nơi đi họp").
-    3. Return only the facts that are confidently present in the message.
+
+def merge_fact(field: str, old: str | None, new: str) -> str:
+    """Gộp giá trị fact cũ và mới.
+
+    - Field đơn trị: trả `new` (fact mới thay fact cũ).
+    - Field đa trị (`MULTI_VALUE_LIMITS`): nối các mục, mục lặp lại (không phân biệt hoa
+      thường) được chuyển xuống cuối, chỉ giữ N mục mới nhất để hồ sơ không phình mãi.
     """
 
-    raise NotImplementedError
+    if field not in MULTI_VALUE_LIMITS:
+        return new
+    items: list[str] = []
+    for raw in (old or "", new or ""):
+        for item in raw.split(MULTI_VALUE_SEPARATOR.strip()):
+            item = item.strip()
+            if not item:
+                continue
+            items = [existing for existing in items if existing.casefold() != item.casefold()]
+            items.append(item)
+    return MULTI_VALUE_SEPARATOR.join(items[-MULTI_VALUE_LIMITS[field] :])
+
+
+# ---------------------------------------------------------------------------
+# Trích fact từ lời người dùng (heuristic, deterministic)
+# ---------------------------------------------------------------------------
+
+# Câu hỏi / yêu cầu nhắc lại: không phải lời khẳng định, không được ghi thành fact.
+_QUERY_START = re.compile(r"^(?:hãy\s+|bạn\s+)?(?:nhắc lại|tóm tắt)\b", re.IGNORECASE)
+_QUERY_ANY = re.compile(r"nhắc lại giúp|nhớ lại xem|là gì|là ai|ở đâu|như thế nào", re.IGNORECASE)
+# Câu điều kiện / giả định và câu nói về việc sẽ hỏi: không chứa fact hiện tại.
+_HYPOTHETICAL_START = re.compile(r"^(?:nếu|khi nào)\b", re.IGNORECASE)
+_META_TALK = re.compile(r"hỏi lại|sẽ hỏi", re.IGNORECASE)
+
+# Tách mệnh đề để phủ định / nhiễu chỉ ảnh hưởng tới phần câu chứa nó.
+_CLAUSE_SPLIT = re.compile(r"[,;:]|\s+nhưng\s+", re.IGNORECASE)
+_NEGATION = re.compile(r"không còn|chứ không|không phải|không sống|không ở|đừng", re.IGNORECASE)
+_LOCATION_NOISE = re.compile(r"họp|công tác|du lịch|đùa|ví dụ", re.IGNORECASE)
+_LOCATION_CUE = re.compile(r"(?:\bở|\btại|\bsang|\bchuyển\s+(?:ra|vào|về|đến))\s+$", re.IGNORECASE)
+_LOCATION_FALLBACK_CUE = re.compile(r"(?:\bsống|\bđang ở|\bhiện ở)\s+(?:ở\s+|tại\s+)?", re.IGNORECASE)
+
+_JOB_TITLE = (
+    r"(?:[A-Za-z][A-Za-z0-9/+.-]*\s+){0,2}"
+    r"(?:engineer|developer|manager|scientist|designer|analyst|architect|researcher)\b"
+    r"|kỹ sư(?:\s+\w+){0,2}|lập trình viên|giáo viên|giảng viên|bác sĩ|sinh viên"
+)
+_JOB = re.compile(rf"\b(?:làm(?:\s+nghề)?|là|sang)\s+(?P<value>{_JOB_TITLE})", re.IGNORECASE)
+
+_NAME = re.compile(r"\btên\s+(?:(?:của\s+)?(?:mình|tôi|em)\s+)?là\s+(?P<value>.+)$", re.IGNORECASE)
+_DRINK = re.compile(
+    r"đồ uống yêu thích(?:\s+của\s+(?:mình|tôi))?\s+là\s+(?P<value>.+)$|\bthích uống\s+(?P<value2>.+)$",
+    re.IGNORECASE,
+)
+_FOOD = re.compile(r"\bmón(?:\s+ăn)?\s+yêu thích(?:\s+của\s+(?:mình|tôi))?\s+là\s+(?P<value>.+)$", re.IGNORECASE)
+_PET = re.compile(r"\bnuôi\s+(?:một\s+)?(?:bé\s+|con\s+|chú\s+)?(?P<value>.+)$", re.IGNORECASE)
+
+# Style trả lời: cần động từ mong muốn khẳng định (không tính "không thích", "giải thích").
+_STYLE_WISH = re.compile(r"(?<!không )(?<!giải )(?:muốn|thích)|\bhãy\b|\bstyle\b", re.IGNORECASE)
+_STYLE_CUE = re.compile(r"trả lời|giải thích", re.IGNORECASE)
+_STYLE_MAX_GAP_WORDS = 3
+# Cụm chỉ định ("bài này", "kiểu đó") phụ thuộc ngữ cảnh → không phải sở thích ổn định.
+_DEMONSTRATIVE = re.compile(r"\b(?:này|đó|kia|ấy)\b", re.IGNORECASE)
+_INTEREST = re.compile(
+    r"\b(?:mình|tôi)\s+(?:(?!không\b)\w+\s+){0,2}?"
+    r"(?:(?<!giải )thích(?!\s+uống)|quan tâm(?:\s+nhiều)?\s+(?:đến|tới|về))\s+(?P<value>.+)$",
+    re.IGNORECASE,
+)
+
+# Từ dừng cắt đuôi giá trị ("cà phê sữa đá như cũ và ..." → "cà phê sữa đá như cũ").
+_VALUE_STOP = re.compile(r"\s+(?:và|nhưng|vì|để|khi)\b.*$", re.IGNORECASE)
+_NAME_STOP = re.compile(r"\s+(?:và|nhưng|hiện|đang)\b.*$", re.IGNORECASE)
+_QUESTION_VALUES = {"gì", "đâu", "nào", "ai", "sao", "không"}
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").casefold()
+
+
+def _sentence_is_query(sentence: str) -> bool:
+    stripped = sentence.strip()
+    return stripped.endswith("?") or bool(_QUERY_START.match(stripped)) or bool(_QUERY_ANY.search(stripped))
+
+
+def is_query(text: str) -> bool:
+    """True nếu tin nhắn có câu hỏi hoặc yêu cầu nhắc lại (kể cả khi không có dấu `?`)."""
+
+    return any(_sentence_is_query(sentence) for sentence in split_sentences(text))
+
+
+def _assertive_sentences(message: str) -> list[str]:
+    """Các câu khẳng định có thể chứa fact: bỏ câu hỏi, câu giả định và câu nói về việc sẽ hỏi."""
+
+    result = []
+    for sentence in split_sentences(message):
+        if _sentence_is_query(sentence) or _HYPOTHETICAL_START.match(sentence) or _META_TALK.search(sentence):
+            continue
+        result.append(sentence)
+    return result
+
+
+def _clauses(sentence: str) -> list[str]:
+    return [clause.strip() for clause in _CLAUSE_SPLIT.split(sentence) if clause.strip()]
+
+
+def _clean_value(value: str, stop: re.Pattern[str] = _VALUE_STOP, max_words: int = 8) -> str:
+    value = stop.sub("", normalize_text(value))
+    value = value.strip(" .,;:!?\"'()")
+    if not value or len(value.split()) > max_words:
+        return ""
+    first = _fold(value.split()[0])
+    if _fold(value) in _QUESTION_VALUES or first in {"gì", "đâu", "nào", "sao"}:
+        return ""
+    return value
+
+
+def _extract_name(clause: str) -> str:
+    match = _NAME.search(clause)
+    return _clean_value(match.group("value"), _NAME_STOP, max_words=5) if match else ""
+
+
+def _extract_location(clause: str) -> str:
+    """Nơi ở hợp lệ cuối cùng trong mệnh đề (bỏ địa danh bị phủ định hoặc là nhiễu)."""
+
+    if _LOCATION_NOISE.search(clause):
+        return ""
+    chosen, previous_end = "", 0
+    known = find_known_locations(clause)
+    for name, start in known:
+        segment = clause[previous_end:start]
+        previous_end = start + len(name)
+        if _NEGATION.search(segment) or not _LOCATION_CUE.search(clause[:start]):
+            continue
+        chosen = name
+    if known:
+        return chosen
+    # Địa danh ngoài danh sách có sẵn: lấy các từ viết hoa liền sau "sống ở / đang ở / hiện ở".
+    for match in _LOCATION_FALLBACK_CUE.finditer(clause):
+        if _NEGATION.search(clause[: match.start()]):
+            continue
+        words = []
+        for word in clause[match.end() :].split():
+            word = word.strip(".,;:!?")
+            if not word or not word[0].isupper():
+                break
+            words.append(word)
+        if words:
+            chosen = " ".join(words)
+    return chosen
+
+
+def _extract_profession(clause: str) -> str:
+    """Nghề hợp lệ cuối cùng trong mệnh đề (bỏ nghề bị phủ định hoặc nằm trong câu đùa)."""
+
+    if "đùa" in _fold(clause):
+        return ""
+    chosen, previous_end = "", 0
+    for match in _JOB.finditer(clause):
+        segment = clause[previous_end : match.start()]
+        previous_end = match.end()
+        if _NEGATION.search(segment):
+            continue
+        chosen = normalize_text(match.group("value"))
+    return chosen
+
+
+def _extract_simple(pattern: re.Pattern[str], clause: str) -> str:
+    match = pattern.search(clause)
+    if not match:
+        return ""
+    raw = match.groupdict().get("value") or match.groupdict().get("value2") or ""
+    return _clean_value(raw)
+
+
+def _extract_style(sentence: str) -> str:
+    cues = list(_STYLE_CUE.finditer(sentence))
+    if not cues:
+        return ""
+    last = cues[-1]
+    wishes = list(_STYLE_WISH.finditer(sentence[: last.start()]))
+    # Động từ mong muốn phải đứng gần cụm "trả lời/giải thích" (tối đa 3 từ ở giữa),
+    # nếu không "thích" có thể đang nói về chuyện khác trong cùng câu.
+    if not wishes or len(sentence[wishes[-1].end() : last.start()].split()) > _STYLE_MAX_GAP_WORDS:
+        return ""
+    value = normalize_text(sentence[last.end() :]).strip(" .;:!?").replace(";", ",")
+    if not value or _fold(value.split()[0]) in {"và", "mình", "bạn", "của", "như"}:
+        return ""
+    return value[:100].rstrip()
+
+
+def _extract_interests(sentence: str) -> list[str]:
+    match = _INTEREST.search(sentence)
+    if not match:
+        return []
+    raw = re.sub(r"\s+(?:vì|để|khi)\b.*$", "", match.group("value"), flags=re.IGNORECASE)
+    items = []
+    for item in re.split(r",|\s+và\s+", raw):
+        item = normalize_text(item).strip(" .;:!?")
+        if not item or len(item.split()) > 6 or _STYLE_CUE.search(item) or _DEMONSTRATIVE.search(item):
+            continue
+        items.append(item)
+    return items
+
+
+def extract_profile_updates(message: str) -> dict[str, str]:
+    """Trích fact ổn định từ lời khẳng định của người dùng → dict field → giá trị.
+
+    - Bỏ câu hỏi/yêu cầu nhắc lại, câu giả định ("Nếu ..."), câu nói về việc sẽ hỏi.
+    - Mỗi mệnh đề xử lý riêng: địa danh/nghề sau "không còn", "chứ không" bị bỏ; mệnh đề có
+      "đi họp", "công tác", "đùa"... không được ghi đè nơi ở/nghề.
+    - Nhiều giá trị cùng field trong một tin nhắn: lấy giá trị hợp lệ cuối cùng (bản đính chính).
+    - `response_style` và `interests` là field đa trị, nối bằng "; ".
+    """
+
+    facts: dict[str, str] = {}
+    styles: list[str] = []
+    interests: list[str] = []
+    for sentence in _assertive_sentences(message):
+        for clause in _clauses(sentence):
+            for key, value in (
+                ("name", _extract_name(clause)),
+                ("location", _extract_location(clause)),
+                ("profession", _extract_profession(clause)),
+                ("favorite_drink", _extract_simple(_DRINK, clause)),
+                ("favorite_food", _extract_simple(_FOOD, clause)),
+                ("pet", _extract_simple(_PET, clause)),
+            ):
+                if value:
+                    facts[key] = value
+        style = _extract_style(sentence)
+        if style:
+            styles.append(style)
+        interests.extend(_extract_interests(sentence))
+    if styles:
+        facts["response_style"] = merge_fact("response_style", None, MULTI_VALUE_SEPARATOR.join(styles))
+    if interests:
+        facts["interests"] = merge_fact("interests", None, MULTI_VALUE_SEPARATOR.join(interests))
+    return facts
 
 
 def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
