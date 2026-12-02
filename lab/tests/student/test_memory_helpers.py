@@ -1,10 +1,17 @@
 """Test cá nhân bổ sung cho các helper trong memory_store.py (ngoài dataset)."""
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from memory_store import (
+    ACK_RESPONSE,
+    PROFILE_FIELDS,
     PROFILE_HEADER,
+    UNKNOWN_RESPONSE,
+    format_recall_answer,
+    requested_fields,
     UserProfileStore,
     estimate_tokens,
     extract_profile_updates,
@@ -142,3 +149,29 @@ def test_upsert_on_new_user_writes_header_and_lines(tmp_path):
     text = store.read_text("u")
     assert text.startswith(PROFILE_HEADER)
     assert store.facts("u") == {"name": "Lan", "interests": "Python; Go"}
+
+
+# ---------------------------------------------------------------------------
+# Task 4: trả lời câu hỏi recall (dùng chung cho cả hai agent)
+# ---------------------------------------------------------------------------
+
+
+def test_fallback_texts_do_not_leak_common_expected_substrings():
+    # Recall chấm bằng substring: "ai" nằm trong "lại", "hai"... Câu mặc định không được chứa nó.
+    for text in (ACK_RESPONSE, UNKNOWN_RESPONSE):
+        low = unicodedata.normalize("NFC", text).casefold()
+        assert "ai" not in low and "python" not in low
+
+
+def test_requested_fields_detects_topics():
+    assert requested_fields("Hiện tại mình ở đâu và làm nghề gì?") == ["location", "profession"]
+    assert requested_fields("Nhắc lại style trả lời và đồ uống yêu thích.") == ["response_style", "favorite_drink"]
+    assert requested_fields("Mình nuôi con gì, món ăn yêu thích là gì?") == ["favorite_food", "pet"]
+    assert set(requested_fields("Tóm tắt ngắn về mình.")) == set(PROFILE_FIELDS)
+
+
+def test_format_recall_answer_lists_known_and_missing():
+    ans = format_recall_answer({"location": "Huế", "name": "Lan"}, ["location", "profession"])
+    assert "Huế" in ans and "Nghề nghiệp" in ans and "Lan" not in ans
+    assert format_recall_answer({}, ["name"]) == UNKNOWN_RESPONSE
+    assert format_recall_answer({"name": "Lan"}, []) == UNKNOWN_RESPONSE

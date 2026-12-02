@@ -392,6 +392,66 @@ def extract_profile_updates(message: str) -> dict[str, str]:
     return facts
 
 
+# ---------------------------------------------------------------------------
+# Trả lời câu hỏi recall từ một dict fact (dùng chung cho Baseline và Advanced)
+# ---------------------------------------------------------------------------
+
+ACK_RESPONSE = "Đã ghi nhận."
+# Không chứa các chuỗi hay gặp trong expected (vd. "ai" ⊂ "lại") để không phồng điểm recall.
+UNKNOWN_RESPONSE = "Mình chưa có thông tin đó trong cuộc trò chuyện này."
+
+_FIELD_QUESTIONS = {
+    "name": r"\btên\b|là ai",
+    "location": r"ở đâu|nơi ở|đang sống|sống ở|còn ở|đang ở",
+    "profession": r"nghề|làm gì|công việc",
+    "response_style": r"\bstyle\b|kiểu trả lời|cách trả lời|trả lời như|trả lời mình thích",
+    "interests": r"quan tâm|sở thích",
+    "favorite_drink": r"uống",
+    "favorite_food": r"\bmón\b|ăn gì",
+    "pet": r"\bnuôi\b|thú cưng",
+}
+_FIELD_QUESTION_PATTERNS = {key: re.compile(pattern) for key, pattern in _FIELD_QUESTIONS.items()}
+_WHOLE_PROFILE_QUESTION = re.compile(r"tóm tắt|về mình|mình là ai")
+
+
+def requested_fields(message: str) -> list[str]:
+    """Các field mà câu hỏi nhắc tới, theo thứ tự `PROFILE_FIELDS`.
+
+    Câu kiểu "Tóm tắt về mình" mà không nêu field cụ thể → hỏi toàn bộ hồ sơ.
+    """
+
+    folded = _fold(message)
+    fields = [key for key in PROFILE_FIELDS if _FIELD_QUESTION_PATTERNS[key].search(folded)]
+    if not fields and _WHOLE_PROFILE_QUESTION.search(folded):
+        return list(PROFILE_FIELDS)
+    return fields
+
+
+def format_recall_answer(facts: dict[str, str], fields: list[str]) -> str:
+    """Câu trả lời ngắn chỉ gồm các field được hỏi; không lặp lại nội dung câu hỏi."""
+
+    known = [f"{PROFILE_FIELDS[key]}: {facts[key]}" for key in fields if facts.get(key)]
+    if not known:
+        return UNKNOWN_RESPONSE
+    answer = "; ".join(known) + "."
+    missing = [PROFILE_FIELDS[key] for key in fields if not facts.get(key)]
+    if missing:
+        answer += " Chưa có thông tin: " + ", ".join(missing) + "."
+    return answer
+
+
+def facts_from_messages(messages: list[dict[str, str]]) -> dict[str, str]:
+    """Gộp fact từ các message user theo thứ tự (fact sau ghi đè/gộp fact trước)."""
+
+    facts: dict[str, str] = {}
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        for key, value in extract_profile_updates(message.get("content", "")).items():
+            facts[key] = merge_fact(key, facts.get(key), value)
+    return facts
+
+
 SUMMARY_NOTE_WORDS = 12
 
 
