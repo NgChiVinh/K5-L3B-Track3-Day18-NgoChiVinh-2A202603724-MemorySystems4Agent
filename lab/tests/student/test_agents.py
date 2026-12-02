@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 from config import load_config
-from memory_store import UserProfileStore
+from memory_store import CompactMemoryManager, UserProfileStore, estimate_tokens
+
+
+def norm(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
 
 
 def make_config(tmp_path: Path):
@@ -51,9 +56,26 @@ def test_user_markdown_read_write_edit(tmp_path: Path) -> None:
 
 
 def test_compact_trigger(tmp_path: Path) -> None:
-    """TODO CP5: verify long threads trigger compaction."""
+    """Thread dài bị nén: giữ đúng recent messages, summary giữ fact cũ và ngắn hơn phần bị thay."""
 
-    raise NotImplementedError
+    manager = CompactMemoryManager(threshold_tokens=80, keep_messages=2)
+    messages = ["Mình tên là Ngọc An."] + [
+        "Nhật ký vận hành pipeline dài. " * 15 + str(index) for index in range(6)
+    ]
+    for text in messages:
+        manager.append("t", "user", text)
+
+    ctx = manager.context("t")
+    assert manager.compaction_count("t") >= 2
+    assert ctx["compactions"] == manager.compaction_count("t")
+    assert ctx["messages"] == [{"role": "user", "content": text} for text in messages[-2:]]
+    assert "ngọc an" in norm(ctx["summary"])
+    compacted_tokens = sum(estimate_tokens(text) for text in messages[:-2])
+    assert 0 < estimate_tokens(ctx["summary"]) < compacted_tokens
+
+    # Thread khác không dùng chung lịch sử hay bộ đếm.
+    assert manager.compaction_count("khac") == 0
+    assert manager.context("khac") == {"messages": [], "summary": "", "compactions": 0}
 
 
 def test_cross_session_recall(tmp_path: Path) -> None:

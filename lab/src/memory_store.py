@@ -392,41 +392,103 @@ def extract_profile_updates(message: str) -> dict[str, str]:
     return facts
 
 
-def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
-    """TODO CP1: create a compact summary of older messages.
+SUMMARY_NOTE_WORDS = 12
 
-    This can be heuristic text concatenation first.
-    Later, you can replace it with an LLM-based summary if desired.
+
+def _note_for(content: str) -> str:
+    """Ghi chú ngắn cho một message cũ: 12 từ đầu (+ "…" nếu bị cắt)."""
+
+    words = normalize_text(content).split()
+    note = " ".join(words[:SUMMARY_NOTE_WORDS])
+    return note + "…" if len(words) > SUMMARY_NOTE_WORDS else note
+
+
+def _render_summary(facts: dict[str, str], notes: list[str]) -> str:
+    parts = []
+    if facts:
+        ordered = [f"{PROFILE_FIELDS[key]}={facts[key]}" for key in PROFILE_FIELDS if key in facts]
+        parts.append("Fact đã nén: " + "; ".join(ordered))
+    if notes:
+        parts.append("Ý chính trước đó: " + " | ".join(notes))
+    return "\n".join(parts)
+
+
+def _fold_messages(
+    messages: list[dict[str, str]], facts: dict[str, str], notes: list[str], max_items: int
+) -> tuple[dict[str, str], list[str]]:
+    """Gộp fact + ghi chú của các message user vào trạng thái summary đã có."""
+
+    facts = dict(facts)
+    notes = list(notes)
+    for message in messages:
+        if message.get("role") != "user":
+            continue  # câu trả lời của agent không mang fact mới của người dùng
+        for key, value in extract_profile_updates(message.get("content", "")).items():
+            facts[key] = merge_fact(key, facts.get(key), value)
+        note = _note_for(message.get("content", ""))
+        if note:
+            notes.append(note)
+    return facts, notes[-max_items:] if max_items > 0 else []
+
+
+def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
+    """Tóm tắt heuristic các message cũ.
+
+    Gồm hai phần: fact ổn định trích từ lời người dùng (dùng cùng extractor với `User.md`)
+    và tối đa `max_items` ghi chú ngắn (12 từ đầu mỗi message). Không gọi LLM.
     """
 
-    raise NotImplementedError
+    facts, notes = _fold_messages(messages, {}, [], max_items)
+    return _render_summary(facts, notes)
 
 
 @dataclass
 class CompactMemoryManager:
-    """TODO CP1: implement compact memory for long threads.
+    """Compact memory theo thread: giữ `keep_messages` message gần nhất, nén phần cũ vào summary.
 
-    Goal:
-    - Keep recent messages in full
-    - When the thread grows too large, move older content into a summary
-    - Track how many compactions happened for benchmarking
+    Kích hoạt khi token(summary) + token(messages) > `threshold_tokens` và còn message cũ để nén.
+    Ngưỡng là điều kiện kích hoạt, không phải trần: recent messages dài vẫn được giữ nguyên.
+    Summary kế thừa fact/ghi chú của summary trước nên fact cũ không mất qua nhiều lần nén.
     """
 
     threshold_tokens: int
     keep_messages: int
     state: dict[str, dict[str, object]] = field(default_factory=dict)
+    max_summary_notes: int = 6
+
+    def _thread(self, thread_id: str) -> dict[str, object]:
+        return self.state.setdefault(
+            thread_id, {"messages": [], "summary": "", "compactions": 0, "facts": {}, "notes": []}
+        )
+
+    def _context_tokens(self, thread: dict[str, object]) -> int:
+        messages = thread["messages"]
+        return estimate_tokens(thread["summary"]) + sum(estimate_tokens(m["content"]) for m in messages)
 
     def append(self, thread_id: str, role: str, content: str) -> None:
-        # TODO CP1:
-        # 1. create thread state if missing
-        # 2. append the new message
-        # 3. trigger compaction if needed
-        raise NotImplementedError
+        thread = self._thread(thread_id)
+        thread["messages"].append({"role": role, "content": content})
+        keep = max(self.keep_messages, 0)
+        if self._context_tokens(thread) <= self.threshold_tokens or len(thread["messages"]) <= keep:
+            return
+        cut = len(thread["messages"]) - keep
+        old, thread["messages"] = thread["messages"][:cut], thread["messages"][cut:]
+        thread["facts"], thread["notes"] = _fold_messages(
+            old, thread["facts"], thread["notes"], self.max_summary_notes
+        )
+        thread["summary"] = _render_summary(thread["facts"], thread["notes"])
+        thread["compactions"] += 1
 
     def context(self, thread_id: str) -> dict[str, object]:
-        # TODO CP1: return per-thread state with keys like messages, summary, compactions.
-        raise NotImplementedError
+        thread = self.state.get(thread_id)
+        if thread is None:
+            return {"messages": [], "summary": "", "compactions": 0}
+        return {
+            "messages": [dict(message) for message in thread["messages"]],
+            "summary": thread["summary"],
+            "compactions": thread["compactions"],
+        }
 
     def compaction_count(self, thread_id: str) -> int:
-        # TODO CP1: return number of compactions for this thread.
-        raise NotImplementedError
+        thread = self.state.get(thread_id)
+        return int(thread["compactions"]) if thread else 0
