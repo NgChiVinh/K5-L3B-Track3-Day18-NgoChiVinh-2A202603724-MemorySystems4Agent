@@ -2,7 +2,7 @@
 
 ## Thông tin và cách tái hiện
 
-- Họ và tên: Ngo Chi Vinh <!-- TODO(Vinh): sửa lại họ tên có dấu cho đúng -->
+- Họ và tên: Ngô Chí Vĩnh
 - MSSV: 2A202603724
 - Link repo và commit code đã chạy: https://github.com/NgChiVinh/K5-L3B-Track3-Day18-NgoChiVinh-2A202603724-MemorySystems4Agent — commit code `820fe81` (log trong `lab/results/` được sinh từ commit này).
 - Môi trường: Windows 11, Python 3.12.10, venv `.venv`, chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, mạng hay GPU.
@@ -111,11 +111,17 @@ Không thực hiện bonus (B1 confidence threshold, B2 memory decay, B3 live mo
 | C10 | Báo cáo + bằng chứng | 9/10 | |
 | | **Bắt buộc** | **98/100** | **Bonus: 0/10** |
 
-Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất các chi tiết không phải fact.
+Phần còn thiếu / giới hạn: extractor theo quy tắc nên chưa bao phủ mọi cách nói tiếng Việt; chưa có đánh giá ngữ nghĩa bằng LLM; summary heuristic mất chi phiết không phải fact.
 
 ## AI, tài liệu tham khảo và khó khăn
 
-- **Công cụ AI**: Claude Code (Claude Opus 5.5). AI hỗ trợ: đọc đề và lập kế hoạch theo checkpoint; viết code `memory_store.py`, hai agent, `benchmark.py` theo quy trình test trước (viết test → thấy fail → code → pass); viết test cá nhân; review toàn bộ code bằng một phiên review độc lập; soạn bản nháp báo cáo này từ log thật.
+- **Công cụ AI**: Claude Code (Claude Opus 5.5). AI hỗ trợ: đọc đề và lập kế hoạch theo checkpoint; viết code `memory_store.py`, hai agent, `benchmark.py` theo quy trình test trước (viết test → thấy fail → code → pass); viết test cá nhân; review toàn bộ code bằng một phiên review độc lập; soạn báo cáo này từ log thật, kể cả mục “Khó khăn và quyết định” bên dưới. Tôi đã đọc lại, đối chiếu với code và chịu trách nhiệm giải thích từng quyết định.
 - **Cách tự kiểm chứng**: chạy lại toàn bộ test và benchmark trên máy, đọc `User.md` sinh ra trong state tạm, in fact trích được từ từng lượt của hai dataset để soát giá trị rác, so sánh hai lần chạy benchmark bằng `diff`, chạy `check_frozen.py` (39/39 OK).
 - **Tài liệu tham khảo**: tài liệu trong repo đề (`docs/contracts.md`, `docs/CHECKPOINTS.md`, `docs/RUBRIC.md`, `docs/student_guide.md`), helper `lab/src/vi_text.py`.
-- **Khó khăn và quyết định tự giải thích được**: <!-- TODO(Vinh): tự viết 3–5 ý bằng lời của bạn, ví dụ: vì sao chọn fact có cấu trúc thay vì lưu câu nguyên văn; vì sao field đơn trị ghi đè còn style/interests thì gộp; vì sao Advanced tốn prompt hơn ở Standard; trade-off của heuristic so với LLM extraction. -->
+- **Khó khăn và quyết định tự giải thích được**:
+  1. *Fact có cấu trúc thay vì lưu câu nguyên văn.* Nếu lưu nguyên câu, khi người dùng đính chính (“không còn ở Đà Nẵng, giờ ở Huế”) hồ sơ sẽ chứa cả hai địa danh, và câu trả lời rất dễ nhắc lại fact cũ. Lưu theo field giúp “nơi ở” chỉ có một giá trị: correction là ghi đè, file không còn giá trị cũ. Đổi lại, phải viết quy tắc trích cho từng field.
+  2. *Field đơn trị ghi đè, style/sở thích thì gộp có giới hạn.* Nơi ở, nghề, tên tại một thời điểm chỉ có một giá trị đúng. Còn style trả lời và sở thích người dùng thường nói thêm dần (“ngắn gọn”, rồi “có bullet”), nên gộp lại nhưng chỉ giữ 3/8 mục mới nhất để file không phình mãi. Khi người dùng nói rõ là đổi ý (“giờ mình muốn…”), style cũ bị thay hẳn.
+  3. *Khó nhất là phân biệt fact thật với nhiễu.* Câu hỏi (“Mình có sống ở Đà Nẵng không?”), nơi đi họp, câu đùa về product manager, chuyện của người khác (“sếp mình ở Tokyo”), quá khứ/dự định đều chứa địa danh hoặc nghề nhưng không phải fact hiện tại. Cách xử lý là tách câu thành mệnh đề rồi lọc theo dấu hiệu (tiểu từ nghi vấn, “không còn”, “chứ không”, “họp”, “trước đây”, “sếp mình”…). Bản đầu bám câu chữ dataset quá nhiều; review với câu ngoài dataset mới lộ ra lỗi, nên tôi bổ sung test cho từng cách nói đó.
+  4. *Advanced tốn prompt hơn ở Standard nhưng rẻ hơn ở Stress.* Hội thoại ngắn thì lịch sử Baseline còn nhỏ, trong khi Advanced luôn mang `User.md` vào mọi lượt nên tốn hơn (23278 so với 10214). Hội thoại dài thì lịch sử Baseline bị cộng lại ở mỗi lượt, còn Advanced nén phần cũ thành summary nên chỉ còn khoảng 45% (9623 so với 21569). Persistent memory có chi phí cố định, compact memory mới là thứ giảm chi phí khi hội thoại dài.
+  5. *Heuristic so với dùng LLM để trích fact.* Heuristic chạy offline, nhanh, kết quả lặp lại và kiểm thử được, đúng yêu cầu core của lab. Nhưng nó chỉ hiểu các cách nói đã có quy tắc. LLM sẽ linh hoạt hơn nhưng tốn chi phí, không xác định và cần thêm ngưỡng confidence để tránh ghi nhầm (hướng bonus B1).
+  6. *Khó khăn kỹ thuật trên Windows.* Ghi file bằng chế độ text làm `\n` thành `\r\n` khiến `file_size` sai, nên hồ sơ được ghi bằng byte UTF-8. `Tee-Object` của PowerShell 5.1 ghi log dạng UTF-16, nên log được lưu bằng `tee` trong Git Bash.
