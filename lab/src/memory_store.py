@@ -122,11 +122,12 @@ class UserProfileStore:
             if match.group("field") in PROFILE_FIELDS
         }
 
-    def upsert_facts(self, user_id: str, updates: dict[str, str]) -> bool:
+    def upsert_facts(self, user_id: str, updates: dict[str, str], replace: set[str] | frozenset[str] = frozenset()) -> bool:
         """Thêm/cập nhật fact trong `User.md`; giữ nguyên mọi dòng text khác.
 
         Field đơn trị bị ghi đè (đây là cách xử lý correction); field đa trị được gộp qua
-        `merge_fact`. Chỉ ghi file khi nội dung thật sự đổi. Trả True nếu đã ghi.
+        `merge_fact`, trừ field nằm trong `replace` (người dùng đổi ý) thì thay hẳn.
+        Chỉ ghi file khi nội dung thật sự đổi. Trả True nếu đã ghi.
         """
 
         clean = {
@@ -141,7 +142,8 @@ class UserProfileStore:
         for key, value in clean.items():
             line_pattern = re.compile(rf"^- .*?\({key}\): (?P<value>.*)$", re.MULTILINE)
             match = line_pattern.search(text)
-            merged = merge_fact(key, match.group("value").strip() if match else None, value)
+            old = match.group("value").strip() if match and key not in replace else None
+            merged = merge_fact(key, old, value)
             line = f"- {PROFILE_FIELDS[key]} ({key}): {merged}"
             if match:
                 text = text[: match.start()] + line + text[match.end() :]
@@ -181,25 +183,65 @@ def merge_fact(field: str, old: str | None, new: str) -> str:
 # ---------------------------------------------------------------------------
 
 # Câu hỏi / yêu cầu nhắc lại: không phải lời khẳng định, không được ghi thành fact.
-_QUERY_START = re.compile(r"^(?:hãy\s+|bạn\s+)?(?:nhắc lại|tóm tắt)\b", re.IGNORECASE)
+_QUERY_START = re.compile(
+    r"^(?:hãy\s+|bạn\s+)?(?:nhắc lại|tóm tắt|kể lại|nói lại|liệt kê|cho\s+(?:mình|tôi|em)\s+biết)\b",
+    re.IGNORECASE,
+)
 _QUERY_ANY = re.compile(r"nhắc lại giúp|nhớ lại xem|là gì|là ai|ở đâu|như thế nào", re.IGNORECASE)
+# Câu hỏi tiếng Việt thường kết thúc bằng tiểu từ nghi vấn, kể cả khi người dùng không gõ "?".
+_QUESTION_END = re.compile(
+    r"\b(?:không|chưa|nhỉ|vậy|(?<!như )thế|chứ|à|hả|sao|gì|nào|đâu)\s*[.!…]*$", re.IGNORECASE
+)
 # Câu điều kiện / giả định và câu nói về việc sẽ hỏi: không chứa fact hiện tại.
 _HYPOTHETICAL_START = re.compile(r"^(?:nếu|khi nào)\b", re.IGNORECASE)
 _META_TALK = re.compile(r"hỏi lại|sẽ hỏi", re.IGNORECASE)
+# "X không phải A mà là B" → "X là B" trước khi trích (đính chính trong cùng câu).
+_NOT_BUT = re.compile(r"\bkhông phải\s+(?:là\s+)?.+?\s+mà\s+", re.IGNORECASE)
 
 # Tách mệnh đề để phủ định / nhiễu chỉ ảnh hưởng tới phần câu chứa nó.
 _CLAUSE_SPLIT = re.compile(r"[,;:]|\s+nhưng\s+", re.IGNORECASE)
 _NEGATION = re.compile(r"không còn|chứ không|không phải|không sống|không ở|đừng", re.IGNORECASE)
-_LOCATION_NOISE = re.compile(r"họp|công tác|du lịch|đùa|ví dụ", re.IGNORECASE)
-_LOCATION_CUE = re.compile(r"(?:\bở|\btại|\bsang|\bchuyển\s+(?:ra|vào|về|đến))\s+$", re.IGNORECASE)
-_LOCATION_FALLBACK_CUE = re.compile(r"(?:\bsống|\bđang ở|\bhiện ở)\s+(?:ở\s+|tại\s+)?", re.IGNORECASE)
+# Mệnh đề nói về người khác ("sếp mình", "vợ tôi"...) không phải fact của người dùng.
+_OTHER_PERSON = re.compile(
+    r"\b(?:sếp|vợ|chồng|bố|mẹ|ba|má|anh|chị|em gái|em trai|bạn|con|đồng nghiệp|người yêu|ông|bà|cô|chú|bác|cháu)"
+    r"\s+(?:của\s+)?(?:mình|tôi)\b",
+    re.IGNORECASE,
+)
+# Quá khứ, dự định, giả định: không phải trạng thái hiện tại.
+_NOT_CURRENT = re.compile(
+    r"\btừng\b|trước đây|hồi xưa|hồi trước|lúc đầu|giả sử|\bsẽ\b|(?:dự\s+)?định\s+(?:chuyển|sống|ở|làm|đi|về)"
+    r"|muốn\s+chuyển|đã nghỉ|nghỉ làm|nghỉ việc",
+    re.IGNORECASE,
+)
+# Phủ định đứng trước cue của đồ uống / món ăn / thú cưng ("không thích uống", "không còn nuôi").
+_SIMPLE_NEGATION = re.compile(r"\b(?:không|chẳng|chưa|đừng|hết|bỏ)\b", re.IGNORECASE)
 
+_LOCATION_NOISE = re.compile(
+    r"họp|hội nghị|hội thảo|công tác|du lịch|đối tác|khách hàng|đi chơi|thăm|đùa|ví dụ", re.IGNORECASE
+)
+_LOCATION_CUE = re.compile(r"(?:\bở|\btại|\bsang|\bchuyển\s+(?:ra|vào|về|đến))\s+$", re.IGNORECASE)
+# "làm việc ở / học ở" yếu hơn "sống ở": cùng tin nhắn thì ưu tiên nơi sống.
+_WEAK_LOCATION_CUE = re.compile(r"(?:làm việc|làm|học)\s+(?:ở|tại)\s+$", re.IGNORECASE)
+_LOCATION_FALLBACK_CUE = re.compile(
+    r"(?:\b(?:mình|tôi|em)\s+(?:(?:hiện|đang|vẫn)\s+)*(?:sống\s+)?(?:ở|tại)"
+    r"|\bsống\s+(?:ở|tại)|\bhiện\s+(?:đang\s+)?ở|\bđang\s+ở"
+    r"|\bnhà\s+(?:của\s+)?(?:mình|tôi|em)\s+ở)\s+"
+    r"(?P<prefix>(?:thành phố|tỉnh|quận|huyện|tp\.?)\s+)?",
+    re.IGNORECASE,
+)
+
+_QUALIFIER = r"(?:\s+(?!(?:ở|tại|cho|của|với|và|nhưng|nữa|nhé|nha|ạ|rồi|thôi|ấy|đó|này)\b)\w+){0,2}"
 _JOB_TITLE = (
     r"(?:[A-Za-z][A-Za-z0-9/+.-]*\s+){0,2}"
-    r"(?:engineer|developer|manager|scientist|designer|analyst|architect|researcher)\b"
-    r"|kỹ sư(?:\s+\w+){0,2}|lập trình viên|giáo viên|giảng viên|bác sĩ|sinh viên"
+    r"(?:engineer|developer|manager|scientist|designer|analyst|architect|researcher|tester|intern"
+    r"|founder|consultant|specialist|administrator|officer|lead|freelancer)\b"
+    rf"|(?:kỹ sư|kiến trúc sư|nhân viên|chuyên viên|sinh viên|giáo viên|giảng viên){_QUALIFIER}"
+    r"|luật sư|dược sĩ|bác sĩ|nha sĩ|y tá|điều dưỡng|kế toán|kiểm toán|nhà báo|phóng viên"
+    r"|lập trình viên|nhà thiết kế|nhà nghiên cứu|học sinh"
 )
-_JOB = re.compile(rf"\b(?:làm(?:\s+nghề)?|là|sang)\s+(?P<value>{_JOB_TITLE})", re.IGNORECASE)
+_JOB = re.compile(
+    rf"\b(?:làm(?:\s+nghề)?|là|sang)\s+(?:một\s+|nghề\s+)?(?P<value>{_JOB_TITLE})", re.IGNORECASE
+)
 
 _NAME = re.compile(r"\btên\s+(?:(?:của\s+)?(?:mình|tôi|em)\s+)?là\s+(?P<value>.+)$", re.IGNORECASE)
 _DRINK = re.compile(
@@ -213,6 +255,9 @@ _PET = re.compile(r"\bnuôi\s+(?:một\s+)?(?:bé\s+|con\s+|chú\s+)?(?P<value>.
 _STYLE_WISH = re.compile(r"(?<!không )(?<!giải )(?:muốn|thích)|\bhãy\b|\bstyle\b", re.IGNORECASE)
 _STYLE_CUE = re.compile(r"trả lời|giải thích", re.IGNORECASE)
 _STYLE_MAX_GAP_WORDS = 3
+_STYLE_NEGATION = re.compile(r"\b(?:không|đừng|chẳng)\b", re.IGNORECASE)
+# Câu đổi ý về style → thay toàn bộ style cũ thay vì gộp thêm.
+_STYLE_REPLACE = re.compile(r"\b(?:giờ|bây giờ|đổi ý|thay vì|không còn|từ nay)\b", re.IGNORECASE)
 # Cụm chỉ định ("bài này", "kiểu đó") phụ thuộc ngữ cảnh → không phải sở thích ổn định.
 _DEMONSTRATIVE = re.compile(r"\b(?:này|đó|kia|ấy)\b", re.IGNORECASE)
 _INTEREST = re.compile(
@@ -221,10 +266,12 @@ _INTEREST = re.compile(
     re.IGNORECASE,
 )
 
-# Từ dừng cắt đuôi giá trị ("cà phê sữa đá như cũ và ..." → "cà phê sữa đá như cũ").
-_VALUE_STOP = re.compile(r"\s+(?:và|nhưng|vì|để|khi)\b.*$", re.IGNORECASE)
-_NAME_STOP = re.compile(r"\s+(?:và|nhưng|hiện|đang)\b.*$", re.IGNORECASE)
-_QUESTION_VALUES = {"gì", "đâu", "nào", "ai", "sao", "không"}
+# Từ dừng cắt đuôi giá trị ("trà chứ không phải cà phê" → "trà").
+_VALUE_STOP = re.compile(r"\s+(?:và|nhưng|vì|để|khi|chứ|mà)\b.*$", re.IGNORECASE)
+_NAME_STOP = re.compile(r"\s+(?:và|nhưng|hiện|đang|chứ|mà)\b.*$", re.IGNORECASE)
+# Tiểu từ cuối câu không thuộc giá trị ("Phạm Thu Hà nhé" → "Phạm Thu Hà").
+_TRAILING_PARTICLES = re.compile(r"(?:\s+(?:nhé|nha|ạ|nhỉ|rồi|nữa|đấy|luôn))+$", re.IGNORECASE)
+_QUESTION_WORDS = {"gì", "đâu", "nào", "ai", "sao", "không", "chưa", "nhỉ", "vậy", "hả", "à"}
 
 
 def _fold(text: str) -> str:
@@ -233,7 +280,12 @@ def _fold(text: str) -> str:
 
 def _sentence_is_query(sentence: str) -> bool:
     stripped = sentence.strip()
-    return stripped.endswith("?") or bool(_QUERY_START.match(stripped)) or bool(_QUERY_ANY.search(stripped))
+    return (
+        stripped.endswith("?")
+        or bool(_QUERY_START.match(stripped))
+        or bool(_QUERY_ANY.search(stripped))
+        or bool(_QUESTION_END.search(stripped))
+    )
 
 
 def is_query(text: str) -> bool:
@@ -249,7 +301,7 @@ def _assertive_sentences(message: str) -> list[str]:
     for sentence in split_sentences(message):
         if _sentence_is_query(sentence) or _HYPOTHETICAL_START.match(sentence) or _META_TALK.search(sentence):
             continue
-        result.append(sentence)
+        result.append(_NOT_BUT.sub("", sentence))
     return result
 
 
@@ -259,11 +311,12 @@ def _clauses(sentence: str) -> list[str]:
 
 def _clean_value(value: str, stop: re.Pattern[str] = _VALUE_STOP, max_words: int = 8) -> str:
     value = stop.sub("", normalize_text(value))
+    value = _TRAILING_PARTICLES.sub("", value.strip(" .,;:!?\"'()"))
     value = value.strip(" .,;:!?\"'()")
     if not value or len(value.split()) > max_words:
         return ""
-    first = _fold(value.split()[0])
-    if _fold(value) in _QUESTION_VALUES or first in {"gì", "đâu", "nào", "sao"}:
+    words = [_fold(word) for word in value.split()]
+    if words[0] in _QUESTION_WORDS or words[-1] in _QUESTION_WORDS:
         return ""
     return value
 
@@ -273,34 +326,35 @@ def _extract_name(clause: str) -> str:
     return _clean_value(match.group("value"), _NAME_STOP, max_words=5) if match else ""
 
 
-def _extract_location(clause: str) -> str:
-    """Nơi ở hợp lệ cuối cùng trong mệnh đề (bỏ địa danh bị phủ định hoặc là nhiễu)."""
+def _extract_location(clause: str) -> tuple[str, bool]:
+    """(nơi ở hợp lệ cuối cùng trong mệnh đề, có phải cue mạnh "sống/ở" không)."""
 
     if _LOCATION_NOISE.search(clause):
-        return ""
-    chosen, previous_end = "", 0
+        return "", False
+    chosen, strong, previous_end = "", False, 0
     known = find_known_locations(clause)
     for name, start in known:
         segment = clause[previous_end:start]
         previous_end = start + len(name)
         if _NEGATION.search(segment) or not _LOCATION_CUE.search(clause[:start]):
             continue
-        chosen = name
+        chosen, strong = name, not _WEAK_LOCATION_CUE.search(clause[:start])
     if known:
-        return chosen
-    # Địa danh ngoài danh sách có sẵn: lấy các từ viết hoa liền sau "sống ở / đang ở / hiện ở".
+        return chosen, strong
+    # Địa danh ngoài danh sách có sẵn: các từ viết hoa (hoặc số: "quận 7") liền sau cue nơi ở.
     for match in _LOCATION_FALLBACK_CUE.finditer(clause):
         if _NEGATION.search(clause[: match.start()]):
             continue
         words = []
         for word in clause[match.end() :].split():
             word = word.strip(".,;:!?")
-            if not word or not word[0].isupper():
+            if not word or not (word[0].isupper() or word[0].isdigit()):
                 break
             words.append(word)
         if words:
-            chosen = " ".join(words)
-    return chosen
+            prefix = (match.group("prefix") or "").strip()
+            chosen, strong = " ".join([prefix, *words]).strip(), True
+    return chosen, strong
 
 
 def _extract_profession(clause: str) -> str:
@@ -314,13 +368,13 @@ def _extract_profession(clause: str) -> str:
         previous_end = match.end()
         if _NEGATION.search(segment):
             continue
-        chosen = normalize_text(match.group("value"))
+        chosen = _TRAILING_PARTICLES.sub("", normalize_text(match.group("value")))
     return chosen
 
 
 def _extract_simple(pattern: re.Pattern[str], clause: str) -> str:
     match = pattern.search(clause)
-    if not match:
+    if not match or _SIMPLE_NEGATION.search(clause[: match.start()]):
         return ""
     raw = match.groupdict().get("value") or match.groupdict().get("value2") or ""
     return _clean_value(raw)
@@ -336,6 +390,10 @@ def _extract_style(sentence: str) -> str:
     # nếu không "thích" có thể đang nói về chuyện khác trong cùng câu.
     if not wishes or len(sentence[wishes[-1].end() : last.start()].split()) > _STYLE_MAX_GAP_WORDS:
         return ""
+    # Phủ định trong cùng mệnh đề trước động từ mong muốn: "không còn muốn ...".
+    clause_start = max(sentence.rfind(",", 0, wishes[-1].start()), sentence.rfind(";", 0, wishes[-1].start())) + 1
+    if _STYLE_NEGATION.search(sentence[clause_start : wishes[-1].start()]):
+        return ""
     value = normalize_text(sentence[last.end() :]).strip(" .;:!?").replace(";", ",")
     if not value or _fold(value.split()[0]) in {"và", "mình", "bạn", "của", "như"}:
         return ""
@@ -344,7 +402,7 @@ def _extract_style(sentence: str) -> str:
 
 def _extract_interests(sentence: str) -> list[str]:
     match = _INTEREST.search(sentence)
-    if not match:
+    if not match or _OTHER_PERSON.search(sentence[: match.end()]):
         return []
     raw = re.sub(r"\s+(?:vì|để|khi)\b.*$", "", match.group("value"), flags=re.IGNORECASE)
     items = []
@@ -356,24 +414,35 @@ def _extract_interests(sentence: str) -> list[str]:
     return items
 
 
-def extract_profile_updates(message: str) -> dict[str, str]:
-    """Trích fact ổn định từ lời khẳng định của người dùng → dict field → giá trị.
+def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
+    """Trích fact + tập field cần *thay thế* (thay vì gộp) do người dùng đổi ý.
 
-    - Bỏ câu hỏi/yêu cầu nhắc lại, câu giả định ("Nếu ..."), câu nói về việc sẽ hỏi.
-    - Mỗi mệnh đề xử lý riêng: địa danh/nghề sau "không còn", "chứ không" bị bỏ; mệnh đề có
-      "đi họp", "công tác", "đùa"... không được ghi đè nơi ở/nghề.
-    - Nhiều giá trị cùng field trong một tin nhắn: lấy giá trị hợp lệ cuối cùng (bản đính chính).
-    - `response_style` và `interests` là field đa trị, nối bằng "; ".
+    - Bỏ câu hỏi (kể cả không có "?" nhưng có tiểu từ nghi vấn), yêu cầu nhắc lại, câu giả định,
+      câu nói về việc sẽ hỏi. "không phải A mà là B" được hiểu là B.
+    - Mỗi mệnh đề xử lý riêng. Field đơn trị bỏ qua mệnh đề nói về người khác ("sếp mình"),
+      về quá khứ/dự định ("trước đây", "định chuyển"), hoặc nhiễu (đi họp, công tác, đùa).
+    - Địa danh/nghề sau "không còn", "chứ không" bị bỏ; nhiều giá trị → lấy giá trị hợp lệ cuối.
+      Với nơi ở, cue "sống ở" được ưu tiên hơn "làm việc ở" trong cùng tin nhắn.
+    - `response_style`, `interests` là field đa trị (nối bằng "; "); style kèm "giờ/đổi ý/
+      không còn" được đánh dấu thay thế toàn bộ style cũ.
     """
 
     facts: dict[str, str] = {}
+    replace: set[str] = set()
+    strong_location, weak_location = "", ""
     styles: list[str] = []
     interests: list[str] = []
     for sentence in _assertive_sentences(message):
         for clause in _clauses(sentence):
+            if _OTHER_PERSON.search(clause) or _NOT_CURRENT.search(clause):
+                continue
+            location, strong = _extract_location(clause)
+            if location and strong:
+                strong_location = location
+            elif location:
+                weak_location = location
             for key, value in (
                 ("name", _extract_name(clause)),
-                ("location", _extract_location(clause)),
                 ("profession", _extract_profession(clause)),
                 ("favorite_drink", _extract_simple(_DRINK, clause)),
                 ("favorite_food", _extract_simple(_FOOD, clause)),
@@ -384,12 +453,34 @@ def extract_profile_updates(message: str) -> dict[str, str]:
         style = _extract_style(sentence)
         if style:
             styles.append(style)
+            if _STYLE_REPLACE.search(sentence):
+                replace.add("response_style")
         interests.extend(_extract_interests(sentence))
+    if strong_location or weak_location:
+        facts["location"] = strong_location or weak_location
     if styles:
         facts["response_style"] = merge_fact("response_style", None, MULTI_VALUE_SEPARATOR.join(styles))
     if interests:
         facts["interests"] = merge_fact("interests", None, MULTI_VALUE_SEPARATOR.join(interests))
-    return facts
+    return facts, replace
+
+
+def extract_profile_updates(message: str) -> dict[str, str]:
+    """Trích fact ổn định từ lời khẳng định của người dùng → dict field → giá trị.
+
+    Xem `extract_profile_changes` cho quy tắc; hàm này bỏ phần đánh dấu thay thế.
+    """
+
+    return extract_profile_changes(message)[0]
+
+
+def apply_fact_changes(facts: dict[str, str], updates: dict[str, str], replace: set[str]) -> dict[str, str]:
+    """Áp `updates` vào dict fact: field trong `replace` bị thay, field khác qua `merge_fact`."""
+
+    result = dict(facts)
+    for key, value in updates.items():
+        result[key] = merge_fact(key, None if key in replace else result.get(key), value)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -402,8 +493,8 @@ UNKNOWN_RESPONSE = "Mình chưa có thông tin đó trong cuộc trò chuyện n
 
 _FIELD_QUESTIONS = {
     "name": r"\btên\b|là ai",
-    "location": r"ở đâu|nơi ở|đang sống|sống ở|còn ở|đang ở",
-    "profession": r"nghề|làm gì|công việc",
+    "location": r"ở đâu|nơi ở|đang sống|sống ở|còn ở|đang ở|thành phố nào|tỉnh nào",
+    "profession": r"nghề|làm gì|làm việc gì|công việc",
     "response_style": r"\bstyle\b|kiểu trả lời|cách trả lời|trả lời như|trả lời mình thích",
     "interests": r"quan tâm|sở thích",
     "favorite_drink": r"uống",
@@ -411,7 +502,7 @@ _FIELD_QUESTIONS = {
     "pet": r"\bnuôi\b|thú cưng",
 }
 _FIELD_QUESTION_PATTERNS = {key: re.compile(pattern) for key, pattern in _FIELD_QUESTIONS.items()}
-_WHOLE_PROFILE_QUESTION = re.compile(r"tóm tắt|về mình|mình là ai")
+_WHOLE_PROFILE_QUESTION = re.compile(r"tóm tắt|về (?:mình|tôi|em)|(?:mình|tôi|em) là ai|biết gì về")
 
 
 def requested_fields(message: str) -> list[str]:
@@ -447,8 +538,7 @@ def facts_from_messages(messages: list[dict[str, str]]) -> dict[str, str]:
     for message in messages:
         if message.get("role") != "user":
             continue
-        for key, value in extract_profile_updates(message.get("content", "")).items():
-            facts[key] = merge_fact(key, facts.get(key), value)
+        facts = apply_fact_changes(facts, *extract_profile_changes(message.get("content", "")))
     return facts
 
 
@@ -483,8 +573,7 @@ def _fold_messages(
     for message in messages:
         if message.get("role") != "user":
             continue  # câu trả lời của agent không mang fact mới của người dùng
-        for key, value in extract_profile_updates(message.get("content", "")).items():
-            facts[key] = merge_fact(key, facts.get(key), value)
+        facts = apply_fact_changes(facts, *extract_profile_changes(message.get("content", "")))
         note = _note_for(message.get("content", ""))
         if note:
             notes.append(note)

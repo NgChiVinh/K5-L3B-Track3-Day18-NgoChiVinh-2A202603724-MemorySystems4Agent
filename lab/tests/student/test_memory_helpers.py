@@ -14,6 +14,7 @@ from memory_store import (
     requested_fields,
     UserProfileStore,
     estimate_tokens,
+    extract_profile_changes,
     extract_profile_updates,
     is_query,
     merge_fact,
@@ -175,3 +176,90 @@ def test_format_recall_answer_lists_known_and_missing():
     assert "Huế" in ans and "Nghề nghiệp" in ans and "Lan" not in ans
     assert format_recall_answer({}, ["name"]) == UNKNOWN_RESPONSE
     assert format_recall_answer({"name": "Lan"}, []) == UNKNOWN_RESPONSE
+
+
+# ---------------------------------------------------------------------------
+# Final review: các cách nói khác dataset mà người chấm có thể dùng
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("msg", [
+    "Mình có nuôi chó không nhỉ",          # câu hỏi không có "?"
+    "Mình có nuôi thú cưng không",
+    "Mình thích uống cà phê hay trà nhỉ",
+    "Liệt kê giúp mình các sở thích của mình",
+    "Bạn có nhớ mình thích trả lời kiểu gì không",
+    "Mình không thích uống bia.",           # phủ định
+    "Mình không còn nuôi mèo nữa.",
+    "Mình không còn muốn bạn trả lời dài dòng.",
+])
+def test_review_queries_and_negations_write_nothing(msg):
+    assert extract_profile_updates(msg) == {}
+
+
+@pytest.mark.parametrize("msg,field,value", [
+    ("Tên mình là Lan chứ không phải Lam.", "name", "Lan"),
+    ("Mình nuôi chó chứ không nuôi mèo.", "pet", "chó"),
+    ("Đồ uống yêu thích của mình không phải cà phê mà là trà.", "favorite_drink", "trà"),
+    ("Tên mình là Phạm Thu Hà nhé.", "name", "Phạm Thu Hà"),
+    ("Mình ở Bến Tre.", "location", "Bến Tre"),
+    ("Nhà mình ở Lào Cai.", "location", "Lào Cai"),
+    ("Tôi sống ở thành phố Thủ Đức.", "location", "thành phố Thủ Đức"),
+    ("Mình sống ở Bắc Ninh nhưng làm việc ở Hà Nội.", "location", "Bắc Ninh"),
+    ("Tôi là luật sư.", "profession", "luật sư"),
+    ("Mình làm kế toán.", "profession", "kế toán"),
+    ("Tôi là một software engineer.", "profession", "software engineer"),
+    ("Tôi là nhân viên marketing.", "profession", "nhân viên marketing"),
+])
+def test_review_correction_phrasings_and_open_values(msg, field, value):
+    assert extract_profile_updates(msg).get(field) == value
+
+
+@pytest.mark.parametrize("msg", [
+    "Sếp mình ở Tokyo.",
+    "Em gái mình sống ở Sài Gòn.",
+    "Vợ mình là bác sĩ.",
+    "Hồi xưa mình từng là sinh viên kinh tế.",
+    "Trước đây mình sống ở Hà Nội.",
+    "Mình định chuyển ra Hà Nội năm sau.",
+    "Giả sử mình chuyển ra Hà Nội.",
+    "Mình đang ở Hà Nội để dự hội nghị.",
+    "Mình đã nghỉ làm bác sĩ.",
+])
+def test_review_other_people_past_plans_and_trips_are_not_facts(msg):
+    facts = extract_profile_updates(msg)
+    assert "location" not in facts and "profession" not in facts
+
+
+def test_review_style_correction_replaces_old_style():
+    first = extract_profile_changes("Mình muốn bạn trả lời thật chi tiết và dài.")
+    second = extract_profile_changes("Đổi ý rồi, giờ mình muốn bạn trả lời ngắn gọn thôi.")
+    assert "response_style" not in first[1]
+    assert second == ({"response_style": "ngắn gọn thôi"}, {"response_style"})
+
+
+def test_review_upsert_replace_drops_old_multi_value(tmp_path):
+    store = UserProfileStore(tmp_path / "p")
+    store.upsert_facts("u", {"response_style": "thật chi tiết"})
+    store.upsert_facts("u", {"response_style": "ngắn gọn"}, replace={"response_style"})
+    assert store.facts("u") == {"response_style": "ngắn gọn"}
+
+
+@pytest.mark.parametrize("msg", [
+    "Tôi tên gì nhỉ",
+    "Mình làm nghề gì vậy",
+    "Mình sống ở thành phố nào",
+    "Cho tôi biết tên tôi.",
+    "Kể lại giúp mình nghề nghiệp hiện tại của mình",
+    "Bạn còn nhớ mình nuôi con gì không",
+])
+def test_review_queries_without_question_mark(msg):
+    assert is_query(msg)
+    assert requested_fields(msg)
+
+
+def test_review_more_field_phrasings():
+    assert requested_fields("Tôi làm việc gì?") == ["profession"]
+    assert set(requested_fields("Bạn biết gì về tôi?")) == set(PROFILE_FIELDS)
+    assert not is_query("Mình vẫn ở Huế, chưa chuyển đi đâu cả.")
+    assert not is_query("Mình không còn làm tester nữa.")

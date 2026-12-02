@@ -9,7 +9,7 @@ from memory_store import (
     CompactMemoryManager,
     UserProfileStore,
     estimate_tokens,
-    extract_profile_updates,
+    extract_profile_changes,
     format_recall_answer,
     is_query,
     requested_fields,
@@ -82,9 +82,9 @@ class AdvancedAgent:
         → append assistant → cộng counter.
         """
 
-        updates = extract_profile_updates(message)
+        updates, replace = extract_profile_changes(message)
         if updates:
-            self.profile_store.upsert_facts(user_id, updates)
+            self.profile_store.upsert_facts(user_id, updates, replace=replace)
 
         key = self._memory_key(user_id, thread_id)
         self.thread_keys.setdefault(thread_id, set()).add(key)
