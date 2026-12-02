@@ -179,5 +179,119 @@ def main() -> None:
         print(format_rows(rows))
 
 
+# ---------------------------------------------------------------------------
+# Bonus B1/B2: đối chứng trước/sau trên kịch bản ngoài dataset (`--bonus`)
+# ---------------------------------------------------------------------------
+
+B1_SCENARIO = [
+    {
+        "id": "b1-learn",
+        "user_id": "bonus_b1",
+        "turns": [
+            "Chào bạn, mình tên là Hòa.",
+            "Mình sống ở Huế và làm data engineer.",
+            "Đồ uống yêu thích của mình là trà đào.",
+            "Hình như tháng sau mình sống ở Vinh, mình cũng không chắc.",
+            "Chắc là mình làm data analyst.",
+            "Có lẽ đồ uống yêu thích là cà phê muối.",
+        ],
+        "recall_questions": [
+            {"question": "Mình đang sống ở đâu và làm nghề gì?", "expected_contains": ["Huế", "data engineer"]},
+            {"question": "Đồ uống yêu thích của mình là gì?", "expected_contains": ["trà đào"]},
+        ],
+    },
+    {
+        "id": "b1-correction",
+        "user_id": "bonus_b1",
+        "turns": ["Mình đính chính nhé: giờ mình chuyển ra Hải Phòng rồi."],
+        "recall_questions": [{"question": "Mình đang sống ở đâu?", "expected_contains": ["Hải Phòng"]}],
+    },
+]
+
+B2_FILLER = [f"Hôm nay mình ghi chép thêm về chủ đề kỹ thuật số {index}." for index in range(40)]
+B2_SCENARIO = [
+    {
+        "id": "b2-long",
+        "user_id": "bonus_b2",
+        "turns": [
+            "Mình tên là Hòa.",
+            "Mình nuôi một con mèo tên Mướp.",
+            "Đồ uống yêu thích của mình là trà đào.",
+            *[
+                text
+                for index, filler in enumerate(B2_FILLER)
+                for text in ([filler, "Chiều nay mình lại pha trà đào."] if index % 10 == 9 else [filler])
+            ],
+        ],
+        "recall_questions": [
+            {"question": "Mình tên gì?", "expected_contains": ["Hòa"]},
+            {"question": "Đồ uống yêu thích của mình là gì?", "expected_contains": ["trà đào"]},
+            {"question": "Mình nuôi con gì?", "expected_contains": ["mèo"]},
+        ],
+    },
+]
+
+
+def _advanced_row(label: str, conversations, config, threshold: float | None = None, decay: int | None = None):
+    """Chạy Advanced trên state tạm mới với ngưỡng / decay cho trước; trả (row, hồ sơ cuối)."""
+
+    with tempfile.TemporaryDirectory(prefix="lab18-bonus-") as tmp:
+        suite_config = replace(config, state_dir=Path(tmp))
+        if threshold is not None:
+            suite_config = replace(suite_config, confidence_threshold=threshold)
+        agent = AdvancedAgent(suite_config, force_offline=True)
+        agent.decay_after_turns = decay
+        row = run_agent_benchmark(label, agent, conversations, suite_config)
+        users = dict.fromkeys(conversation["user_id"] for conversation in conversations)
+        profiles = {user: agent.profile_store.facts(user) for user in users}
+        return row, profiles, list(agent.forgotten)
+
+
+def bonus_main() -> None:
+    """In bảng đối chứng cho B1 (confidence threshold) và B2 (memory decay)."""
+
+    config = load_config(Path(__file__).resolve().parents[2])
+
+    print("## Bonus B1: confidence threshold (kịch bản ngoài dataset)")
+    print()
+    rows, notes = [], []
+    for label, threshold in (("Advanced, threshold 0.0 (truoc)", 0.0), ("Advanced, threshold 0.7 (sau)", 0.7)):
+        row, profiles, _ = _advanced_row(label, B1_SCENARIO, config, threshold=threshold)
+        rows.append(row)
+        notes.append(f"- {label}: profile = {profiles['bonus_b1']}")
+    print(format_rows(rows))
+    print()
+    print("\n".join(notes))
+
+    print()
+    print("## Bonus B2: memory decay (kịch bản ngoài dataset, 47 lượt + 3 câu recall)")
+    print()
+    rows, notes = [], []
+    for label, decay in (("Advanced, decay off (truoc)", None), ("Advanced, decay 15 turns (sau)", 15)):
+        row, profiles, forgotten = _advanced_row(label, B2_SCENARIO, config, decay=decay)
+        rows.append(row)
+        notes.append(f"- {label}: forgotten = {forgotten}; profile = {profiles['bonus_b2']}")
+    print(format_rows(rows))
+    print()
+    print("\n".join(notes))
+
+    print()
+    print("## Bonus B2 tren Standard dataset (rui ro quen fact con dung)")
+    print()
+    standard = load_conversations(config.data_dir / "conversations.json")
+    rows = []
+    for label, decay in (("Advanced, decay off", None), ("Advanced, decay 30 turns", 30), ("Advanced, decay 10 turns", 10)):
+        row, _, forgotten = _advanced_row(label, standard, config, decay=decay)
+        rows.append(row)
+        print(f"- {label}: forgotten = {[(key, value) for _, key, value in forgotten]}")
+    print()
+    print(format_rows(rows))
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if "--bonus" in sys.argv[1:]:
+        bonus_main()
+    else:
+        main()

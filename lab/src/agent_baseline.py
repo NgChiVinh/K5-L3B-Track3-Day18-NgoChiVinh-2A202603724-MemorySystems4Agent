@@ -86,7 +86,8 @@ class BaselineAgent:
         session.prompt_tokens_processed += prompt_tokens
 
         if is_query(message):
-            response = format_recall_answer(facts_from_messages(history), requested_fields(message))
+            facts = facts_from_messages(history, self.config.confidence_threshold)
+            response = format_recall_answer(facts, requested_fields(message))
         else:
             response = ACK_RESPONSE
 

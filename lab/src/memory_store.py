@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import unicodedata
@@ -25,6 +26,7 @@ PROFILE_FIELDS = {
 
 
 PROFILE_FILENAME = "User.md"
+META_FILENAME = "User.meta.json"  # bonus B2: last_seen/hits của từng fact (không đưa vào prompt)
 PROFILE_HEADER = "# User Profile\n\n"
 # Field nhiều giá trị: gộp và giữ N mục mới nhất. Field còn lại: giá trị mới ghi đè (correction).
 MULTI_VALUE_LIMITS = {"response_style": 3, "interests": 8}
@@ -156,6 +158,30 @@ class UserProfileStore:
         self.write_text(user_id, text)
         return True
 
+    def remove_fact(self, user_id: str, key: str) -> bool:
+        """Xóa dòng fact của `key` khỏi `User.md` (dùng cho memory decay). True nếu đã xóa."""
+
+        match = re.compile(rf"^- .*?\({re.escape(key)}\): .*$\n?", re.MULTILINE).search(self.read_text(user_id))
+        return bool(match) and self.edit_text(user_id, match.group(0), "")
+
+    # --- Bonus B2: metadata cho memory decay, file riêng cạnh User.md ------------------------
+
+    def meta_path_for(self, user_id: str) -> Path:
+        return self.path_for(user_id).with_name(META_FILENAME)
+
+    def read_meta(self, user_id: str) -> dict[str, object]:
+        """`{"turn": int, "facts": {field: {"last_seen": int, "hits": int}}}`; mặc định rỗng."""
+
+        path = self.meta_path_for(user_id)
+        if not path.exists():
+            return {"turn": 0, "facts": {}}
+        return json.loads(path.read_bytes().decode("utf-8"))
+
+    def write_meta(self, user_id: str, meta: dict[str, object]) -> None:
+        path = self.meta_path_for(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+
 
 def merge_fact(field: str, old: str | None, new: str) -> str:
     """Gộp giá trị fact cũ và mới.
@@ -176,6 +202,53 @@ def merge_fact(field: str, old: str | None, new: str) -> str:
             items = [existing for existing in items if existing.casefold() != item.casefold()]
             items.append(item)
     return MULTI_VALUE_SEPARATOR.join(items[-MULTI_VALUE_LIMITS[field] :])
+
+
+# ---------------------------------------------------------------------------
+# Bonus B2: memory decay có kiểm soát
+# ---------------------------------------------------------------------------
+
+# Tên là danh tính, không tự quên. Các field khác hết hạn nếu lâu không được nhắc/hỏi tới.
+DECAY_PROTECTED_FIELDS = frozenset({"name"})
+# Hạn = decay_after_turns × min(hits, MAX_DECAY_HITS): fact được nói/hỏi nhiều sống lâu hơn.
+MAX_DECAY_HITS = 3
+
+
+def apply_decay(meta_facts: dict[str, dict[str, int]], turn: int, decay_after_turns: int) -> list[str]:
+    """Danh sách field đã quá hạn tại lượt `turn` (đồng hồ logic = số lượt của user).
+
+    Một field hết hạn khi `turn - last_seen > decay_after_turns × min(hits, MAX_DECAY_HITS)`.
+    Hàm thuần (không đọc/ghi file) để test được với thời gian xác định.
+    """
+
+    expired = []
+    for key, info in meta_facts.items():
+        if key in DECAY_PROTECTED_FIELDS:
+            continue
+        ttl = decay_after_turns * min(max(int(info.get("hits", 1)), 1), MAX_DECAY_HITS)
+        if turn - int(info.get("last_seen", turn)) > ttl:
+            expired.append(key)
+    return expired
+
+
+def touch_fact(meta_facts: dict[str, dict[str, int]], key: str, turn: int) -> None:
+    """Đánh dấu fact vừa được nói lại hoặc được dùng để trả lời: làm mới và tăng `hits`."""
+
+    info = meta_facts.setdefault(key, {"last_seen": turn, "hits": 0})
+    info["last_seen"] = turn
+    info["hits"] = int(info.get("hits", 0)) + 1
+
+
+def mentioned_fields(facts: dict[str, str], message: str) -> list[str]:
+    """Field có giá trị (hoặc một mục của field đa trị) xuất hiện lại trong tin nhắn."""
+
+    folded = _fold(message)
+    found = []
+    for key, value in facts.items():
+        items = [item.strip() for item in value.split(MULTI_VALUE_SEPARATOR.strip()) if item.strip()]
+        if any(_fold(item) in folded for item in items):
+            found.append(key)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +333,25 @@ _STYLE_NEGATION = re.compile(r"\b(?:không|đừng|chẳng)\b", re.IGNORECASE)
 _STYLE_REPLACE = re.compile(r"\b(?:giờ|bây giờ|đổi ý|thay vì|không còn|từ nay)\b", re.IGNORECASE)
 # Cụm chỉ định ("bài này", "kiểu đó") phụ thuộc ngữ cảnh → không phải sở thích ổn định.
 _DEMONSTRATIVE = re.compile(r"\b(?:này|đó|kia|ấy)\b", re.IGNORECASE)
+
+# Bonus B1 — độ tin cậy của fact. Chỉ fact có điểm >= `LabConfig.confidence_threshold` được ghi.
+BASE_CONFIDENCE = {
+    "name": 0.9,
+    "location": 0.85,
+    "profession": 0.85,
+    "response_style": 0.8,
+    "interests": 0.75,
+    "favorite_drink": 0.85,
+    "favorite_food": 0.85,
+    "pet": 0.85,
+}
+WEAK_LOCATION_CONFIDENCE = 0.75  # "làm việc ở X" chưa chắc là nơi ở
+HEDGE_FACTOR = 0.5
+EMPHASIS_CONFIDENCE = 0.95
+_HEDGE = re.compile(
+    r"hình như|chắc là|có lẽ|không chắc|chưa chắc|(?:mình|tôi) nghĩ là|đoán là|nghe nói", re.IGNORECASE
+)
+_EMPHASIS = re.compile(r"đính chính|thực ra|chính xác là|chắc chắn|nhớ là|nhớ giúp|nhớ kỹ", re.IGNORECASE)
 _INTEREST = re.compile(
     r"\b(?:mình|tôi)\s+(?:(?!không\b)\w+\s+){0,2}?"
     r"(?:(?<!giải )thích(?!\s+uống)|quan tâm(?:\s+nhiều)?\s+(?:đến|tới|về))\s+(?P<value>.+)$",
@@ -414,8 +506,18 @@ def _extract_interests(sentence: str) -> list[str]:
     return items
 
 
-def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
-    """Trích fact + tập field cần *thay thế* (thay vì gộp) do người dùng đổi ý.
+def _sentence_confidence(sentence: str, base: float) -> float:
+    """Độ tin cậy của fact theo cách nói: rào đón hạ điểm, nhấn mạnh/đính chính nâng điểm."""
+
+    if _HEDGE.search(sentence):
+        return round(base * HEDGE_FACTOR, 3)
+    if _EMPHASIS.search(sentence):
+        return max(base, EMPHASIS_CONFIDENCE)
+    return base
+
+
+def extract_profile_scored(message: str) -> tuple[dict[str, str], set[str], dict[str, float]]:
+    """Trích fact + tập field cần *thay thế* + độ tin cậy (0–1) của từng fact (bonus B1).
 
     - Bỏ câu hỏi (kể cả không có "?" nhưng có tiểu từ nghi vấn), yêu cầu nhắc lại, câu giả định,
       câu nói về việc sẽ hỏi. "không phải A mà là B" được hiểu là B.
@@ -425,13 +527,19 @@ def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
       Với nơi ở, cue "sống ở" được ưu tiên hơn "làm việc ở" trong cùng tin nhắn.
     - `response_style`, `interests` là field đa trị (nối bằng "; "); style kèm "giờ/đổi ý/
       không còn" được đánh dấu thay thế toàn bộ style cũ.
+    - Độ tin cậy = `BASE_CONFIDENCE[field]` (cue yếu như "làm việc ở" thấp hơn "sống ở"),
+      × `HEDGE_FACTOR` nếu câu rào đón ("hình như", "chắc là", "có lẽ", "không chắc"...),
+      hoặc nâng lên `EMPHASIS_CONFIDENCE` nếu câu nhấn mạnh/đính chính.
     """
 
     facts: dict[str, str] = {}
+    scores: dict[str, float] = {}
     replace: set[str] = set()
     strong_location, weak_location = "", ""
+    strong_score, weak_score = 0.0, 0.0
     styles: list[str] = []
     interests: list[str] = []
+    style_score = interest_score = 0.0
     for sentence in _assertive_sentences(message):
         for clause in _clauses(sentence):
             if _OTHER_PERSON.search(clause) or _NOT_CURRENT.search(clause):
@@ -439,8 +547,10 @@ def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
             location, strong = _extract_location(clause)
             if location and strong:
                 strong_location = location
+                strong_score = _sentence_confidence(sentence, BASE_CONFIDENCE["location"])
             elif location:
                 weak_location = location
+                weak_score = _sentence_confidence(sentence, WEAK_LOCATION_CONFIDENCE)
             for key, value in (
                 ("name", _extract_name(clause)),
                 ("profession", _extract_profession(clause)),
@@ -450,25 +560,49 @@ def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
             ):
                 if value:
                     facts[key] = value
+                    scores[key] = _sentence_confidence(sentence, BASE_CONFIDENCE[key])
         style = _extract_style(sentence)
         if style:
             styles.append(style)
+            style_score = _sentence_confidence(sentence, BASE_CONFIDENCE["response_style"])
             if _STYLE_REPLACE.search(sentence):
                 replace.add("response_style")
-        interests.extend(_extract_interests(sentence))
-    if strong_location or weak_location:
-        facts["location"] = strong_location or weak_location
+        found = _extract_interests(sentence)
+        if found:
+            interests.extend(found)
+            interest_score = _sentence_confidence(sentence, BASE_CONFIDENCE["interests"])
+    if strong_location:
+        facts["location"], scores["location"] = strong_location, strong_score
+    elif weak_location:
+        facts["location"], scores["location"] = weak_location, weak_score
     if styles:
         facts["response_style"] = merge_fact("response_style", None, MULTI_VALUE_SEPARATOR.join(styles))
+        scores["response_style"] = style_score
     if interests:
         facts["interests"] = merge_fact("interests", None, MULTI_VALUE_SEPARATOR.join(interests))
+        scores["interests"] = interest_score
+    return facts, replace, scores
+
+
+def extract_profile_changes(message: str) -> tuple[dict[str, str], set[str]]:
+    """Trích fact + tập field cần thay thế (không lọc theo độ tin cậy)."""
+
+    facts, replace, _ = extract_profile_scored(message)
     return facts, replace
+
+
+def confident_changes(message: str, threshold: float) -> tuple[dict[str, str], set[str]]:
+    """Chỉ giữ fact có độ tin cậy >= `threshold` (bonus B1)."""
+
+    facts, replace, scores = extract_profile_scored(message)
+    kept = {key: value for key, value in facts.items() if scores.get(key, 0.0) >= threshold}
+    return kept, {key for key in replace if key in kept}
 
 
 def extract_profile_updates(message: str) -> dict[str, str]:
     """Trích fact ổn định từ lời khẳng định của người dùng → dict field → giá trị.
 
-    Xem `extract_profile_changes` cho quy tắc; hàm này bỏ phần đánh dấu thay thế.
+    Xem `extract_profile_scored` cho quy tắc; hàm này bỏ phần đánh dấu thay thế và độ tin cậy.
     """
 
     return extract_profile_changes(message)[0]
@@ -531,14 +665,17 @@ def format_recall_answer(facts: dict[str, str], fields: list[str]) -> str:
     return answer
 
 
-def facts_from_messages(messages: list[dict[str, str]]) -> dict[str, str]:
-    """Gộp fact từ các message user theo thứ tự (fact sau ghi đè/gộp fact trước)."""
+def facts_from_messages(messages: list[dict[str, str]], threshold: float = 0.0) -> dict[str, str]:
+    """Gộp fact từ các message user theo thứ tự (fact sau ghi đè/gộp fact trước).
+
+    `threshold` (bonus B1): bỏ fact có độ tin cậy thấp hơn ngưỡng, giống Advanced.
+    """
 
     facts: dict[str, str] = {}
     for message in messages:
         if message.get("role") != "user":
             continue
-        facts = apply_fact_changes(facts, *extract_profile_changes(message.get("content", "")))
+        facts = apply_fact_changes(facts, *confident_changes(message.get("content", ""), threshold))
     return facts
 
 

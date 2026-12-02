@@ -6,13 +6,17 @@ from typing import Any
 from config import LabConfig, load_config
 from memory_store import (
     ACK_RESPONSE,
+    MULTI_VALUE_LIMITS,
     CompactMemoryManager,
     UserProfileStore,
     estimate_tokens,
-    extract_profile_changes,
+    apply_decay,
+    confident_changes,
     format_recall_answer,
     is_query,
+    mentioned_fields,
     requested_fields,
+    touch_fact,
 )
 from model_provider import build_chat_model
 
@@ -47,6 +51,10 @@ class AdvancedAgent:
         self.thread_prompt_tokens: dict[str, int] = {}
         # thread_id công khai → các khóa nội bộ (user, thread) đã dùng thread_id đó.
         self.thread_keys: dict[str, set[str]] = {}
+        # Bonus B2: số lượt (của user) một fact được phép không dùng tới trước khi bị quên.
+        # None = tắt decay (mặc định, phần bắt buộc chạy như cũ). Nhật ký fact đã quên để đối chứng.
+        self.decay_after_turns: int | None = None
+        self.forgotten: list[tuple[str, str, str]] = []
 
         # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
         # if not force_offline and self.config.live_mode:
@@ -82,7 +90,9 @@ class AdvancedAgent:
         → append assistant → cộng counter.
         """
 
-        updates, replace = extract_profile_changes(message)
+        # B1: chỉ ghi fact có độ tin cậy >= ngưỡng trong config (mặc định 0.7).
+        updates, replace = confident_changes(message, self.config.confidence_threshold)
+        meta = self._decay_before_write(user_id, message, updates) if self.decay_after_turns else None
         if updates:
             self.profile_store.upsert_facts(user_id, updates, replace=replace)
 
@@ -92,6 +102,9 @@ class AdvancedAgent:
 
         prompt_tokens = self._estimate_prompt_context_tokens(user_id, thread_id)
         response = self._offline_response(user_id, thread_id, message)
+        if meta is not None:
+            self._touch_answered_fields(user_id, message, meta)
+            self.profile_store.write_meta(user_id, meta)
 
         self.compact_memory.append(key, "assistant", response)
         self.thread_tokens[thread_id] = (
@@ -99,6 +112,45 @@ class AdvancedAgent:
         )
         self.thread_prompt_tokens[thread_id] = self.thread_prompt_tokens.get(thread_id, 0) + prompt_tokens
         return {"response": response, "mode": "offline", "prompt_tokens": prompt_tokens}
+
+    def _decay_before_write(self, user_id: str, message: str, updates: dict[str, str]) -> dict[str, object]:
+        """Bonus B2: tăng đồng hồ logic, làm mới fact được nhắc lại, quên fact quá hạn.
+
+        Thứ tự: fact được nhắc lại trong tin nhắn này được làm mới *trước* khi xét hết hạn,
+        nên nói lại một fact sẽ cứu nó; fact mới/đính chính bắt đầu lại với hits = 1.
+        """
+
+        meta = self.profile_store.read_meta(user_id)
+        turn = int(meta.get("turn", 0)) + 1
+        meta["turn"] = turn
+        facts_meta: dict[str, dict[str, int]] = meta.setdefault("facts", {})
+        current = self.profile_store.facts(user_id)
+        for key in current:
+            facts_meta.setdefault(key, {"last_seen": turn, "hits": 1})  # fact chưa có meta: tính từ bây giờ
+        for key in mentioned_fields(current, message):
+            touch_fact(facts_meta, key, turn)
+        for key in apply_decay(facts_meta, turn, self.decay_after_turns):
+            if key in current and self.profile_store.remove_fact(user_id, key):
+                self.forgotten.append((user_id, key, current[key]))
+            facts_meta.pop(key, None)
+        for key, value in updates.items():
+            if key not in MULTI_VALUE_LIMITS and current.get(key) != value:
+                facts_meta[key] = {"last_seen": turn, "hits": 1}
+            elif facts_meta.get(key, {}).get("last_seen") != turn:
+                touch_fact(facts_meta, key, turn)
+        return meta
+
+    def _touch_answered_fields(self, user_id: str, message: str, meta: dict[str, object]) -> None:
+        """Bonus B2: fact vừa được dùng để trả lời được làm mới (truy xuất củng cố trí nhớ)."""
+
+        if not is_query(message):
+            return
+        turn = int(meta["turn"])
+        facts_meta = meta["facts"]
+        known = self.profile_store.facts(user_id)
+        for key in requested_fields(message):
+            if key in known and facts_meta.get(key, {}).get("last_seen") != turn:
+                touch_fact(facts_meta, key, turn)
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:
         """Context của một lượt = `User.md` + summary + recent messages.
